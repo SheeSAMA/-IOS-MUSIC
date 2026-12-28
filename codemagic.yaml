@@ -12,7 +12,7 @@ workflows:
           xcodegen generate --spec project.yml
       - name: Build Release (unsigned)
         script: |
-          set -o pipefail
+          set +e
           xcodebuild \
             -project LyricsIsland.xcodeproj \
             -scheme LyricsIsland \
@@ -23,7 +23,12 @@ workflows:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY='' \
-            build 2>&1 | tee "$CM_BUILD_DIR/xcodebuild.log"
+            build > "$CM_BUILD_DIR/xcodebuild.log" 2>&1
+          status=$?
+          echo "=== ERRORS ==="
+          grep -E "error:" "$CM_BUILD_DIR/xcodebuild.log" | sort -u || true
+          echo "=== END ERRORS (xcodebuild exit $status) ==="
+          exit $status
       - name: Package unsigned IPA
         script: |
           set -euo pipefail
