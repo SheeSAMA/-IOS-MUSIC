@@ -311,7 +311,11 @@ final class PlayerStore: ObservableObject {
                 let fetchedLyrics: [LyricLine]
                 if let cachedAudio {
                     url = cachedAudio
-                    fetchedLyrics = cachedLyrics ?? ((try? await api.fetchLyrics(id: song.id)) ?? [])
+                    if let cachedLyrics {
+                        fetchedLyrics = cachedLyrics
+                    } else {
+                        fetchedLyrics = (try? await api.fetchLyrics(id: song.id)) ?? []
+                    }
                 } else {
                     url = try await api.fetchSongURL(id: song.id, quality: quality)
                     if let cachedLyrics {
