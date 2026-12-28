@@ -209,7 +209,7 @@ struct SongRow: View {
             if let index {
                 Text(String(format: "%02d", index))
                     .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(isCurrent ? theme.primary : .tertiary)
+                    .foregroundStyle(isCurrent ? theme.primary : Color.secondary)
                     .frame(width: 25, alignment: .center)
             }
             CoverImage(url: song.coverURL, size: 43, radius: 9)

@@ -113,7 +113,7 @@ final class AccountStore: ObservableObject {
 
     func logout() {
         cancelLogin()
-        api.logout()
+        Task { await api.logout() }
         user = nil
         playlists = SampleData.playlists
         dailySongs = Array(SampleData.songs.prefix(5))
