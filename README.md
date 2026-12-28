@@ -1,0 +1,2 @@
+# 基于IOS灵动岛的MUSIC
+INIT
