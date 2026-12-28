@@ -1,0 +1,89 @@
+name: LyricsIsland
+options:
+  bundleIdPrefix: com.lyricsisland
+  deploymentTarget:
+    iOS: "16.1"
+  createIntermediateGroups: true
+  groupSortPosition: top
+configs:
+  Debug: debug
+  Release: release
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+targets:
+  LyricsIsland:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.1"
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - LyricsIsland.entitlements
+          - Resources/**
+      - path: Shared
+    resources:
+      - path: App/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lyricsisland.app
+        PRODUCT_NAME: LyricsIsland
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/LyricsIsland.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_EMIT_LOC_STRINGS: YES
+        SUPPORTS_MACCATALYST: NO
+        ENABLE_PREVIEWS: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+    dependencies:
+      - target: LyricsIslandLiveActivity
+        embed: true
+  LyricsIslandLiveActivity:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.1"
+    sources:
+      - path: LiveActivity
+        excludes:
+          - Info.plist
+          - LyricsIslandLiveActivity.entitlements
+          - Resources/**
+      - path: Shared
+        excludes:
+          - Network/**
+          - AudioCache.swift
+          - PlayerStore.swift
+          - ThemeStore.swift
+          - FontStore.swift
+    resources:
+      - path: LiveActivity/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lyricsisland.app.liveactivity
+        PRODUCT_NAME: LyricsIslandLiveActivity
+        INFOPLIST_FILE: LiveActivity/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LiveActivity/LyricsIslandLiveActivity.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        GENERATE_INFOPLIST_FILE: NO
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+  LyricsIslandTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.1"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: LyricsIsland
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lyricsisland.app.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/LyricsIsland.app/LyricsIsland"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        GENERATE_INFOPLIST_FILE: YES

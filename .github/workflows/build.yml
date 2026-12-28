@@ -1,0 +1,79 @@
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '**/*.swift'
+      - '**/*.plist'
+      - '**/*.entitlements'
+      - 'project.yml'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Generate and build iOS app
+    runs-on: macos-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Build Release and save diagnostics
+        shell: bash
+        run: |
+          set -o pipefail
+          : > "$RUNNER_TEMP/xcodebuild.log"
+          xcodebuild \
+            -project LyricsIsland.xcodeproj \
+            -scheme LyricsIsland \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            build 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/LyricsIsland.app"
+          EXT="$APP/PlugIns/LyricsIslandLiveActivity.appex"
+          STAGE="$RUNNER_TEMP/ipa"
+          IPA="$RUNNER_TEMP/LyricsIsland-unsigned.ipa"
+
+          test -d "$APP" || { echo "Missing app bundle at $APP" >&2; exit 1; }
+          test -d "$EXT" || { echo "Missing embedded Live Activity extension at $EXT" >&2; exit 1; }
+          APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          EXT_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT/Info.plist")
+          test "$APP_ID" = 'com.lyricsisland.app' || { echo "Unexpected app bundle ID: $APP_ID" >&2; exit 1; }
+          test "$EXT_ID" = 'com.lyricsisland.app.liveactivity' || { echo "Unexpected extension bundle ID: $EXT_ID" >&2; exit 1; }
+
+          mkdir -p "$STAGE/Payload"
+          ditto "$APP" "$STAGE/Payload/LyricsIsland.app"
+          (cd "$STAGE" && /usr/bin/zip -qry "$IPA" Payload)
+          test -s "$IPA"
+          echo "Created unsigned IPA at $IPA"
+
+      - name: Upload IPA and xcodebuild log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lyrics-island-unsigned-ipa
+          path: |
+            ${{ runner.temp }}/LyricsIsland-unsigned.ipa
+            ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: warn
+          retention-days: 14
