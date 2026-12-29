@@ -1,5 +1,6 @@
 import Foundation
 import CommonCrypto
+import CryptoKit
 
 struct NeteaseUser: Codable, Hashable {
     let id: Int64
@@ -33,25 +34,51 @@ actor NeteaseAPIClient {
     private let session: URLSession
     private let baseURL = URL(string: "https://music.163.com")!
     private let keychain = KeychainStore.shared
+    /// QR login is bound to the session that created the unikey: the same
+    /// device id and the cookies the server set (notably NMTID) must be
+    /// sent back on every poll, otherwise the server does not recognise
+    /// the key.
+    private let qrDeviceID = UUID().uuidString.uppercased()
+    private var qrSessionCookies: [String: String] = [:]
 
     init(session: URLSession = .shared) {
         self.session = session
     }
 
     func requestQRLoginSession() async throws -> QRLoginSession {
-        let keyJSON = try await requestJSON(path: "/weapi/login/qrcode/unikey", parameters: ["type": "1"])
+        // The old weapi QR login (type 1) is rejected by NetEase risk
+        // control with code 8821 once the user confirms on their phone.
+        // The current desktop flow uses the eapi endpoints with type 3.
+        qrSessionCookies = [:]
+        let keyJSON = try await requestEAPIJSON(path: "/api/login/qrcode/unikey", parameters: ["type": 3])
         guard let key = keyJSON["unikey"] as? String else { throw NeteaseAPIError.missingValue("unikey") }
         let qr = URL(string: "https://music.163.com/login?codekey=\(key)")!
         return QRLoginSession(key: key, qrURL: qr)
     }
 
-    /// Codes 801/802/803 represent waiting, scanned and confirmed. A confirmed cookie is persisted on-device.
-    func pollQRLogin(key: String) async throws -> (status: Int, cookie: String?) {
-        let json = try await requestJSON(path: "/weapi/login/qrcode/client/login", parameters: ["key": key, "type": "1"])
+    /// Codes 801/802/803 represent waiting, scanned and confirmed.
+    /// Risk-control codes such as 8821 and -462 are returned (with the
+    /// server's message) instead of thrown, so the caller can stop
+    /// polling and tell the user what happened. A confirmed cookie is
+    /// persisted on-device.
+    func pollQRLogin(key: String) async throws -> (status: Int, cookie: String?, message: String?) {
+        let json = try await requestEAPIJSON(path: "/api/login/qrcode/client/login", parameters: ["key": key, "type": 3], allowedCodes: nil)
         let status = (json["code"] as? Int) ?? 801
-        let cookie = json["cookie"] as? String
-        if let cookie, status == 803 { try keychain.saveCookie(cookie) }
-        return (status, cookie)
+        let message = (json["message"] as? String) ?? (json["msg"] as? String)
+        var cookie = json["cookie"] as? String
+        if status == 803 {
+            // On this flow the login cookie arrives via Set-Cookie
+            // headers rather than in the JSON body.
+            if cookie == nil || cookie?.contains("MUSIC_U=") != true {
+                let merged = qrSessionCookies
+                    .sorted { $0.key < $1.key }
+                    .map { "\($0.key)=\($0.value)" }
+                    .joined(separator: "; ")
+                if merged.contains("MUSIC_U=") { cookie = merged }
+            }
+            if let cookie, cookie.contains("MUSIC_U=") { try keychain.saveCookie(cookie) }
+        }
+        return (status, cookie, message)
     }
 
     func currentCookie() -> String? { keychain.readCookie() }
@@ -115,6 +142,69 @@ actor NeteaseAPIClient {
         return (((json["result"] as? [String: Any])?["songs"] as? [[String: Any]]) ?? []).compactMap(Self.song(from:))
     }
 
+    /// eapi request used by the current QR login flow. `allowedCodes`
+    /// lists the business codes that count as success; pass nil to return
+    /// every code to the caller (QR polling needs 800-803 and the
+    /// risk-control codes).
+    private func requestEAPIJSON(path: String, parameters: [String: Any], allowedCodes: Set<Int>? = [200]) async throws -> [String: Any] {
+        let header: [String: String] = [
+            "osver": "Microsoft-Windows-10-Professional-build-19045-64bit",
+            "deviceId": qrDeviceID,
+            "os": "pc",
+            "appver": "3.1.17.204416",
+            "versioncode": "140",
+            "mobilename": "",
+            "buildver": "\(Int(Date().timeIntervalSince1970))",
+            "resolution": "1920x1080",
+            "__csrf": qrSessionCookies["__csrf"] ?? "",
+            "channel": "netease",
+            "requestId": "\(Int(Date().timeIntervalSince1970 * 1000))_\(String(format: "%04d", Int.random(in: 0..<1000)))"
+        ]
+        var payload = parameters
+        payload["e_r"] = false
+        var payloadHeader = header
+        if let nmtid = qrSessionCookies["NMTID"] { payloadHeader["NMTID"] = nmtid }
+        payload["header"] = payloadHeader
+
+        guard let url = URL(string: "https://interfacepc.music.163.com/eapi/" + String(path.dropFirst("/api/".count))) else {
+            throw NeteaseAPIError.invalidResponse
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)", forHTTPHeaderField: "User-Agent")
+        var cookieParts = payloadHeader.map { "\($0.key)=\(Self.percentEncode($0.value))" }
+        for (name, value) in qrSessionCookies where payloadHeader[name] == nil {
+            cookieParts.append("\(name)=\(Self.percentEncode(value))")
+        }
+        request.setValue(cookieParts.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+        request.httpBody = try EAPIEncoder.formBody(uri: path, payload: payload)
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw NeteaseAPIError.invalidResponse }
+        // Keep the session cookies (NMTID on unikey, MUSIC_U on success)
+        // so the next poll / the saved login cookie can use them.
+        var headerFields: [String: String] = [:]
+        for (name, value) in http.allHeaderFields {
+            if let name = name as? String, let value = value as? String { headerFields[name] = value }
+        }
+        for cookie in HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url) {
+            qrSessionCookies[cookie.name] = cookie.value
+        }
+        guard (200...299).contains(http.statusCode) else { throw NeteaseAPIError.server(code: http.statusCode, message: "HTTP error") }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw NeteaseAPIError.invalidResponse }
+        if let allowedCodes, let code = object["code"] as? Int, !allowedCodes.contains(code) {
+            throw NeteaseAPIError.server(code: code, message: (object["message"] as? String) ?? (object["msg"] as? String) ?? "未知错误")
+        }
+        return object
+    }
+
+    private static func percentEncode(_ value: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
     private func requestJSON(path: String, parameters: [String: String]) async throws -> [String: Any] {
         guard let url = URL(string: path, relativeTo: baseURL) else { throw NeteaseAPIError.invalidResponse }
         var request = URLRequest(url: url)
@@ -130,7 +220,7 @@ actor NeteaseAPIClient {
         guard (200...299).contains(http.statusCode) else { throw NeteaseAPIError.server(code: http.statusCode, message: "HTTP error") }
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw NeteaseAPIError.invalidResponse }
         if let code = object["code"] as? Int, ![200, 800, 801, 802, 803].contains(code) {
-            throw NeteaseAPIError.server(code: code, message: object["msg"] as? String ?? "未知错误")
+            throw NeteaseAPIError.server(code: code, message: (object["message"] as? String) ?? (object["msg"] as? String) ?? "未知错误")
         }
         return object
     }
@@ -149,6 +239,40 @@ actor NeteaseAPIClient {
         if let number = value as? Int { return Int64(number) }
         if let string = value as? String { return Int64(string) }
         return nil
+    }
+}
+
+/// Implements the eapi parameter encryption: AES-128-ECB over
+/// `uri-36cd479b6b5-json-36cd479b6b5-md5`, hex encoded.
+private enum EAPIEncoder {
+    private static let key = Data("e82ckenh8dichen8".utf8)
+
+    static func formBody(uri: String, payload: [String: Any]) throws -> Data {
+        let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        guard let json = String(data: jsonData, encoding: .utf8) else { throw NeteaseAPIError.invalidResponse }
+        let digest = Insecure.MD5.hash(data: Data("nobody\(uri)use\(json)md5forencrypt".utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let plain = Data("\(uri)-36cd479b6b5-\(json)-36cd479b6b5-\(digest)".utf8)
+        let encrypted = try aesECB(plain)
+        let params = encrypted.map { String(format: "%02X", $0) }.joined()
+        return Data("params=\(params)".utf8)
+    }
+
+    private static func aesECB(_ data: Data) throws -> Data {
+        var output = [UInt8](repeating: 0, count: data.count + kCCBlockSizeAES128)
+        var outputLength = 0
+        let status: CCCryptorStatus = key.withUnsafeBytes { keyBytes in
+            data.withUnsafeBytes { dataBytes in
+                output.withUnsafeMutableBytes { outputBytes in
+                    CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES),
+                            CCOptions(kCCOptionPKCS7Padding | kCCOptionECBMode),
+                            keyBytes.baseAddress, kCCKeySizeAES128, nil,
+                            dataBytes.baseAddress, data.count, outputBytes.baseAddress, outputBytes.count, &outputLength)
+                }
+            }
+        }
+        guard status == kCCSuccess else { throw NeteaseAPIError.server(code: Int(status), message: "AES 参数加密失败") }
+        return Data(output.prefix(outputLength))
     }
 }
 

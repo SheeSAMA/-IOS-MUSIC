@@ -102,6 +102,7 @@ final class AccountStore: ObservableObject {
             loginTask = Task { await pollLogin(session) }
         } catch {
             loginMessage = error.localizedDescription
+            loginSession = nil
         }
     }
 
@@ -146,9 +147,9 @@ final class AccountStore: ObservableObject {
                     loginSession = nil
                     return
                 case 801:
-                    loginMessage = "等待网易云音乐确认…"
+                    loginMessage = "等待扫码…"
                 case 802:
-                    loginMessage = "已确认，请稍候…"
+                    loginMessage = "已扫码，请在手机上确认…"
                 case 803:
                     if result.cookie != nil {
                         loginMessage = "登录成功，正在同步歌单…"
@@ -159,11 +160,28 @@ final class AccountStore: ObservableObject {
                         loginSession = nil
                         return
                     }
+                    loginMessage = "登录成功，但没有获取到登录凭证，请重新生成二维码"
+                    loginSession = nil
+                    return
+                case 8821, -462:
+                    // NetEase risk control rejected this login attempt;
+                    // rescanning the same code will not help.
+                    loginMessage = result.message ?? "网易云风控拦截了扫码登录，请切换其他登录方式或稍后再试"
+                    loginSession = nil
+                    return
                 default:
-                    loginMessage = "正在等待扫码确认…"
+                    loginMessage = result.message ?? "登录失败（\(result.status)），请重新生成二维码"
+                    loginSession = nil
+                    return
                 }
             } catch {
                 loginMessage = error.localizedDescription
+                // Keep polling through transient network errors, but stop
+                // on a definitive server error instead of hammering it.
+                if !(error is URLError) {
+                    loginSession = nil
+                    return
+                }
             }
             try? await Task.sleep(for: .seconds(2))
         }
