@@ -158,8 +158,10 @@ struct SocialView: View {
             .navigationTitle("社交")
             .refreshable { await refreshAll() }
             .task { await refreshAll() }
-            .navigationDestination(item: $importedPlaylist) { playlist in
-                QQPlaylistDetailView(playlist: playlist, onOpenPlayer: onOpenPlayer)
+            .sheet(item: $importedPlaylist) { playlist in
+                NavigationStack {
+                    QQPlaylistDetailView(playlist: playlist, onOpenPlayer: onOpenPlayer)
+                }
             }
             .sheet(isPresented: $showingQQLogin) {
                 QQLoginView { syncQQPlaylists() }
