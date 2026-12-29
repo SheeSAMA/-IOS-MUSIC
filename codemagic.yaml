@@ -8,6 +8,9 @@ workflows:
     scripts:
       - name: Install XcodeGen and generate project
         script: |
+          # App icon source is stored as base64 JPEG; decode it into the asset catalog.
+          base64 -D -i App/Resources/AppIcon.jpg.b64 -o /tmp/AppIcon.jpg
+          sips -s format png /tmp/AppIcon.jpg --out App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
           brew install xcodegen
           xcodegen generate --spec project.yml
       - name: Build Release (unsigned)
@@ -36,6 +39,7 @@ workflows:
           EXT="$APP/PlugIns/LyricsIslandLiveActivity.appex"
           test -d "$APP" || { echo "Missing app bundle at $APP" >&2; exit 1; }
           test -d "$EXT" || { echo "Missing Live Activity extension at $EXT" >&2; exit 1; }
+          test -f "$APP/Assets.car" || { echo "Missing Assets.car (app icon not compiled)" >&2; ls -la "$APP" >&2; exit 1; }
           echo "=== EXTENSION INFO.PLIST ==="
           plutil -p "$EXT/Info.plist"
           echo "=== APP INFO.PLIST ==="

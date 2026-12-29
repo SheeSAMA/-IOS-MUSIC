@@ -28,7 +28,7 @@ targets:
           - Resources/**
       - path: Shared
     resources:
-      - path: App/Resources
+      - path: App/Resources/Assets.xcassets
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lyricsisland.app
@@ -58,11 +58,10 @@ targets:
         excludes:
           - Network/**
           - AudioCache.swift
+          - AudioEQ.swift
           - PlayerStore.swift
           - ThemeStore.swift
           - FontStore.swift
-    resources:
-      - path: LiveActivity/Resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lyricsisland.app.liveactivity
