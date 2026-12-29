@@ -27,8 +27,8 @@ targets:
           - LyricsIsland.entitlements
           - Resources/**
       - path: Shared
-    resources:
       - path: App/Resources/Assets.xcassets
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lyricsisland.app
