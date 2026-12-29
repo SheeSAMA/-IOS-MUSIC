@@ -68,7 +68,7 @@ private struct CompactLeadingLyrics: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.68)
                 } else {
-                    ActivityLyricText(state: context.state, fallback: currentLine, size: 13.5, weight: .semibold)
+                    ActivityLyricText(state: context.state, fallback: currentLine, size: 13.5, weight: .semibold, compact: true)
                         .foregroundStyle(Color(hex: context.state.accentHex))
                 }
                 Text(context.state.isInterlude ? countdownText : context.state.nextLine)
@@ -364,6 +364,7 @@ private struct ActivityLyricText: View {
     let fallback: String
     let size: CGFloat
     let weight: Font.Weight
+    var compact: Bool = false
 
     private var style: IslandLyricStyle { IslandLyricStyle(rawValue: state.islandStyle) ?? .karaoke }
     private var accent: Color { Color(hex: state.accentHex) }
@@ -395,7 +396,12 @@ private struct ActivityLyricText: View {
                 .shadow(color: accent.opacity(0.85), radius: 6)
                 .shadow(color: secondary.opacity(0.5), radius: 12)
         case .karaoke, .bounce, .wave:
-            if state.currentWords.isEmpty {
+            if compact {
+                // 紧凑岛宽度有限：单个 Text 逐字上色，避免逐字 HStack 挤压重叠。
+                Text(attributedLine(playhead: playhead))
+                    .shadow(color: style == .karaoke ? accent.opacity(0.4) : .clear, radius: 4)
+                    .offset(y: style == .wave && state.isPlaying ? CGFloat(sin(playhead * 4)) * 1.6 : 0)
+            } else if state.currentWords.isEmpty {
                 Text(fallback).foregroundStyle(accent)
             } else {
                 HStack(spacing: 0) {
@@ -413,10 +419,28 @@ private struct ActivityLyricText: View {
         let active = playhead >= word.start && playhead < word.end
         let progress = min(1, max(0, (playhead - word.start) / max(0.001, word.end - word.start)))
         Text(word.text)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .allowsTightening(true)
             .foregroundStyle(spoken ? accent : .white.opacity(0.68))
             .shadow(color: style == .karaoke && spoken ? accent.opacity(0.45) : .clear, radius: 5)
             .offset(y: offsetY(index: index, active: active, progress: progress, playhead: playhead))
             .scaleEffect(style == .bounce && active ? 1 + 0.18 * sin(progress * .pi) : 1)
+    }
+
+    private func attributedLine(playhead: TimeInterval) -> AttributedString {
+        var result = AttributedString()
+        if state.currentWords.isEmpty {
+            var piece = AttributedString(fallback)
+            piece.foregroundColor = accent
+            return piece
+        }
+        for word in state.currentWords {
+            var piece = AttributedString(word.text)
+            piece.foregroundColor = playhead >= word.start ? accent : Color.white.opacity(0.68)
+            result += piece
+        }
+        return result
     }
 
     private func offsetY(index: Int, active: Bool, progress: Double, playhead: TimeInterval) -> CGFloat {

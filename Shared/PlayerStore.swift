@@ -594,13 +594,19 @@ final class PlayerStore: ObservableObject {
     private func startActivityIfNeeded(coverFileName: String? = nil) {
         guard liveActivityEnabled, ActivityAuthorizationInfo().areActivitiesEnabled, let song = currentSong else { return }
         if let current = Activity<LyricsIslandAttributes>.activities.first(where: { $0.attributes.songTitle == song.title && $0.attributes.artist == song.artist }) {
-            currentActivity = current
-            return
+            // 旧版本留下的 Activity 可能没有封面文件/还是 http 封面地址，
+            // 拿到新封面后结束旧的、重新创建，岛上才能显示封面。
+            let needsCoverRefresh = !(coverFileName ?? "").isEmpty && current.attributes.coverFileName.isEmpty
+            if !needsCoverRefresh {
+                currentActivity = current
+                return
+            }
+            Task { await current.end(dismissalPolicy: .immediate) }
         }
         if currentActivity != nil { endActivity() }
         let attributes = LyricsIslandAttributes(songTitle: song.title,
                                                 artist: song.artist,
-                                                coverURL: song.coverURL.absoluteString,
+                                                coverURL: song.coverURL.absoluteString.replacingOccurrences(of: "param=600y600", with: "param=200y200"),
                                                 coverFileName: coverFileName ?? Self.existingCoverFileName(for: song),
                                                 duration: duration)
         let state = activityState()

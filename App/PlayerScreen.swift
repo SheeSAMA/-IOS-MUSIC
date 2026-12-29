@@ -26,7 +26,7 @@ struct PlayerScreen: View {
                         .padding(.horizontal, 24)
                         .padding(.top, max(geometry.safeAreaInsets.top, 12) + 3)
                     Spacer(minLength: 14)
-                    artwork(size: min(geometry.size.width - 74, geometry.size.height * 0.37))
+                    artwork(size: min(320, geometry.size.width - 74, geometry.size.height * 0.37))
                     songMetadata
                         .padding(.top, 24)
                     lyricsSection
@@ -39,6 +39,8 @@ struct PlayerScreen: View {
                         .padding(.horizontal, 34)
                         .padding(.bottom, max(geometry.safeAreaInsets.bottom, 18) + 4)
                 }
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .clipped()
                 .offset(y: max(0, dragOffset.height))
                 .scaleEffect(1 - min(0.08, max(0, dragOffset.height) / 900))
                 .opacity(1 - min(0.32, max(0, dragOffset.height) / 800))
@@ -216,7 +218,7 @@ struct PlayerScreen: View {
                             .frame(minHeight: proxy.size.height * 0.72)
                         } else {
                             ForEach(player.lyrics.indices, id: \.self) { index in
-                                lyricRow(index: index)
+                                lyricRow(index: index, width: proxy.size.width)
                                     .id(index)
                                     .contentShape(Rectangle())
                                     .onTapGesture { player.seek(to: player.lyrics[index].start) }
@@ -224,7 +226,7 @@ struct PlayerScreen: View {
                             .padding(.vertical, proxy.size.height * 0.32)
                         }
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(width: proxy.size.width)
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in userBrowsedLyrics() })
                 .onChange(of: player.currentLineIndex) { index in
@@ -250,7 +252,7 @@ struct PlayerScreen: View {
         }
     }
 
-    @ViewBuilder private func lyricRow(index: Int) -> some View {
+    @ViewBuilder private func lyricRow(index: Int, width: CGFloat) -> some View {
         let distance = abs(index - player.currentLineIndex)
         let isCurrent = index == player.currentLineIndex
         let line = player.lyrics[index]
@@ -261,10 +263,12 @@ struct PlayerScreen: View {
                               style: simple ? .minimal : theme.lyricAnimationStyle,
                               theme: theme,
                               strength: theme.animationStrength,
-                              reduceMotion: reduceMotion || isLowPower)
+                              reduceMotion: reduceMotion || isLowPower,
+                              maxWidth: width - 48)
                 .font(theme.lyricFont)
                 .foregroundStyle(theme.primary)
-                .frame(maxWidth: .infinity)
+                .frame(width: width - 48)
+                .clipped()
                 .scaleEffect(simple ? 1 : 1.05)
                 .accessibilityAddTraits(.isHeader)
         } else {
@@ -273,7 +277,8 @@ struct PlayerScreen: View {
                 .foregroundStyle(.white.opacity(distance == 1 ? 0.55 : 0.3))
                 .blur(radius: theme.lyricAnimationStyle == .focus ? CGFloat(min(distance, 3) * 2) * CGFloat(theme.animationStrength) : 0)
                 .lineLimit(2)
-                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
+                .frame(width: width - 48)
         }
     }
 
@@ -365,26 +370,36 @@ private struct AnimatedLyricLine: View {
     @ObservedObject var theme: ThemeStore
     let strength: Double
     let reduceMotion: Bool
+    var maxWidth: CGFloat = 320
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(line.words.enumerated()), id: \.offset) { index, word in
-                let spoken = player.currentTime >= word.end
-                let active = player.currentTime >= word.start && player.currentTime < word.end
-                let progress = min(1, max(0, (player.currentTime - word.start) / max(0.001, word.end - word.start)))
-                Text(word.text)
-                    .foregroundStyle(spoken || active ? theme.primary : .white.opacity(0.78))
-                    .shadow(color: style == .shimmer && spoken ? theme.primary.opacity(0.55 * strength) : .clear,
-                            radius: style == .shimmer ? 6 * strength : 0)
-                    .offset(y: style == .bounce && active && !reduceMotion ? -4 * strength * sin(progress * .pi) :
-                                (style == .wave && !reduceMotion ? CGFloat(sin(player.currentTime * 2 * .pi / max(1, line.end - line.start) + Double(index) * 0.42)) * 3 * strength * (spoken ? 0.35 : 1) : 0))
-                    .scaleEffect(style == .bounce && active && !reduceMotion ? 1 + 0.15 * sin(progress * .pi) * strength : 1)
-                    .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.82), value: active)
-            }
+        // 单个 Text + AttributedString 逐字上色：长句能正常换行/缩放，
+        // 不会像逐字 HStack 那样把整个播放页撑出屏幕。
+        Text(attributedLine)
+            .lineLimit(2)
+            .minimumScaleFactor(0.6)
+            .multilineTextAlignment(.center)
+            .shadow(color: style == .shimmer ? theme.primary.opacity(0.45 * strength) : .clear,
+                    radius: style == .shimmer ? 6 * strength : 0)
+            .offset(y: waveOffset)
+            .frame(width: maxWidth)
+            .accessibilityLabel(line.plainText)
+    }
+
+    private var waveOffset: CGFloat {
+        guard style == .wave, !reduceMotion else { return 0 }
+        return CGFloat(sin(player.currentTime * 2 * .pi / max(1, line.end - line.start))) * 3 * strength
+    }
+
+    private var attributedLine: AttributedString {
+        var result = AttributedString()
+        for word in line.words {
+            var piece = AttributedString(word.text)
+            let spoken = player.currentTime >= word.start
+            piece.foregroundColor = spoken ? theme.primary : Color.white.opacity(0.78)
+            result += piece
         }
-        .lineLimit(2)
-        .minimumScaleFactor(0.72)
-        .accessibilityLabel(line.plainText)
+        return result
     }
 }
 
