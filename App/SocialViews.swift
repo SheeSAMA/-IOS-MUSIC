@@ -137,11 +137,15 @@ struct SocialView: View {
     @State private var qqPlaylistInput = ""
     @State private var importedPlaylist: Playlist?
     @State private var heartbeatTask: Task<Void, Never>?
+    @State private var showingQQLogin = false
+    @State private var qqTogetherInput = ""
+    @State private var qqTogetherLink: String?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    dualAccountSection
                     togetherSection
                     qqSection
                     messagesSection
@@ -157,7 +161,37 @@ struct SocialView: View {
             .navigationDestination(item: $importedPlaylist) { playlist in
                 QQPlaylistDetailView(playlist: playlist, onOpenPlayer: onOpenPlayer)
             }
+            .sheet(isPresented: $showingQQLogin) {
+                QQLoginView { syncQQPlaylists() }
+            }
+            .sheet(item: Binding(get: { qqTogetherLink.map { TogetherLinkItem(link: $0) } },
+                                 set: { qqTogetherLink = $0?.link })) { item in
+                QQTogetherJoinView(link: item.link)
+            }
         }
+    }
+
+    private var dualAccountSection: some View {
+        HStack(spacing: 12) {
+            accountBadge(name: "网易云", detail: account.user?.nickname ?? "未登录",
+                         active: account.isLoggedIn, color: Color(red: 0.85, green: 0.15, blue: 0.15))
+            accountBadge(name: "QQ音乐", detail: QQMusicAPI.shared.isLoggedIn ? "uin \(QQMusicAPI.shared.uin ?? "")" : "未登录",
+                         active: QQMusicAPI.shared.isLoggedIn, color: Color(red: 0.1, green: 0.75, blue: 0.35))
+        }
+    }
+
+    private func accountBadge(name: String, detail: String, active: Bool, color: Color) -> some View {
+        HStack(spacing: 8) {
+            Circle().fill(active ? color : Color.gray.opacity(0.4)).frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.system(size: 13, weight: .bold))
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func sectionTitle(_ title: String, icon: String) -> some View {
@@ -224,7 +258,14 @@ struct SocialView: View {
                     .font(.system(size: 13)).foregroundStyle(.secondary)
                 }
             } else {
-                Text("在电脑浏览器打开 y.qq.com 登录QQ音乐，复制 Cookie（含 uin 和 qqmusic_key）粘贴到这里，即可同步你的歌单并播放会员歌。Cookie 只存本机钥匙串。")
+                Button { showingQQLogin = true } label: {
+                    Label("扫码登录QQ音乐", systemImage: "qrcode.viewfinder")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 18).frame(height: 40)
+                        .background(theme.primary, in: Capsule()).foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                Text("用手机QQ扫码即可，与网易云账号同时登录、互不影响。也可以在电脑浏览器打开 y.qq.com 登录后复制 Cookie（含 uin 和 qqmusic_key）粘贴到这里。")
                     .font(.system(size: 11)).foregroundStyle(.tertiary)
                 TextField("粘贴QQ音乐 Cookie", text: $qqCookieDraft, axis: .vertical)
                     .font(.system(size: 12)).lineLimit(2...4)
@@ -246,6 +287,22 @@ struct SocialView: View {
                 Button("导入") { importQQPlaylist() }
                     .font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.primary)
                     .disabled(qqPlaylistInput.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            Divider().opacity(0.3)
+            Text("QQ一起听：粘贴好友发来的邀请链接，用你的QQ账号加入")
+                .font(.system(size: 12, weight: .semibold))
+            HStack(spacing: 10) {
+                TextField("粘贴QQ一起听邀请链接", text: $qqTogetherInput)
+                    .font(.system(size: 13))
+                    .padding(.horizontal, 12).frame(height: 40)
+                    .background(.white.opacity(0.06), in: Capsule())
+                Button("加入") {
+                    let link = qqTogetherInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if link.hasPrefix("http") { qqTogetherLink = link }
+                    else { statusText = "邀请链接不对，粘贴完整的 https 链接" }
+                }
+                .font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.primary)
+                .disabled(qqTogetherInput.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             ForEach(account.qqPlaylists) { playlist in
                 Button { openQQPlaylist(playlist) } label: { PlaylistRow(playlist: playlist) }
@@ -540,4 +597,10 @@ struct PrivateChatView: View {
             } catch { statusText = "加入失败：\(error.localizedDescription)" }
         }
     }
+}
+
+
+struct TogetherLinkItem: Identifiable {
+    let link: String
+    var id: String { link }
 }
