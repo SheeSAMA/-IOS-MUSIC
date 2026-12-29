@@ -167,6 +167,231 @@ extension Color {
     }
 }
 
+/// 网易云播放音质档位，level 与 /song/enhance/player/url/v1 接口一致。
+enum AudioQuality: String, CaseIterable, Codable, Identifiable {
+    case sky        // 沉浸环绕声 Surround Audio
+    case jymaster   // 超清母带 Master
+    case jyeffect   // 高清臻音 Spatial Audio
+    case hires      // Hi-Res
+    case lossless   // 无损 SQ
+    case exhigh     // 极高 HQ
+    case higher     // 较高
+    case standard   // 标准
+
+    var id: String { rawValue }
+    var level: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sky: return "沉浸环绕声"
+        case .jymaster: return "超清母带"
+        case .jyeffect: return "高清臻音"
+        case .hires: return "Hi-Res"
+        case .lossless: return "无损 SQ"
+        case .exhigh: return "极高 HQ"
+        case .higher: return "较高"
+        case .standard: return "标准"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .sky: return "Surround Audio · 环绕音感 最高5.1声道"
+        case .jymaster: return "Master · 极致细节 192kHz/24bit"
+        case .jyeffect: return "Spatial Audio · 清晰沉浸感 96kHz/24bit"
+        case .hires: return "高解析度无损 最高192kHz/24bit"
+        case .lossless: return "高保真无损 最高48kHz/16bit"
+        case .exhigh: return "320kbps"
+        case .higher: return "192kbps"
+        case .standard: return "128kbps"
+        }
+    }
+
+    var badge: String? {
+        switch self {
+        case .sky, .jymaster: return "SVIP"
+        case .jyeffect, .hires, .lossless: return "VIP"
+        case .exhigh, .higher, .standard: return nil
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .sky: return "speaker.wave.3.fill"
+        case .jymaster: return "circle.dotted.circle"
+        case .jyeffect: return "diamond.fill"
+        case .hires: return "waveform.path.ecg"
+        case .lossless: return "hifispeaker.fill"
+        case .exhigh, .higher, .standard: return "music.note"
+        }
+    }
+
+    /// 请求不到所选档位时逐级降级，特殊声效先试本身再降到普通音质序列。
+    var fallbackChain: [AudioQuality] {
+        switch self {
+        case .sky: return [.sky, .jymaster, .jyeffect, .hires, .lossless, .exhigh, .higher, .standard]
+        case .jymaster: return [.jymaster, .jyeffect, .hires, .lossless, .exhigh, .higher, .standard]
+        case .jyeffect: return [.jyeffect, .hires, .lossless, .exhigh, .higher, .standard]
+        case .hires: return [.hires, .lossless, .exhigh, .higher, .standard]
+        case .lossless: return [.lossless, .exhigh, .higher, .standard]
+        case .exhigh: return [.exhigh, .higher, .standard]
+        case .higher: return [.higher, .standard]
+        case .standard: return [.standard]
+        }
+    }
+
+    var encodeType: String {
+        switch self {
+        case .standard, .higher, .exhigh: return "mp3"
+        default: return "flac"
+        }
+    }
+
+    static func fromLegacyBitrate(_ bitrate: Int) -> AudioQuality {
+        if bitrate >= 999000 { return .lossless }
+        if bitrate >= 320000 { return .exhigh }
+        if bitrate >= 192000 { return .higher }
+        return .standard
+    }
+}
+
+/// 本地音效滤镜（EQ 预设），对应网易云灵感调音台一类的听感调节。
+enum SoundEffectPreset: String, CaseIterable, Codable, Identifiable {
+    case original
+    case vocalClear
+    case bassBoost
+    case surround
+    case bright
+    case night
+    case live
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .original: return "原声"
+        case .vocalClear: return "通透人声"
+        case .bassBoost: return "燃动低音"
+        case .surround: return "沉浸环绕"
+        case .bright: return "清亮高音"
+        case .night: return "夜晚柔和"
+        case .live: return "现场感"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .original: return "不做任何均衡处理"
+        case .vocalClear: return "突出人声，齿音更干净"
+        case .bassBoost: return "低频更扎实有力"
+        case .surround: return "声场更宽，空间感更强"
+        case .bright: return "高频通透，细节更亮"
+        case .night: return "压低刺激频段，适合夜听"
+        case .live: return "中频饱满，像在现场"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .original: return "waveform"
+        case .vocalClear: return "person.wave.2.fill"
+        case .bassBoost: return "speaker.wave.3.fill"
+        case .surround: return "hifispeaker.2.fill"
+        case .bright: return "sparkles"
+        case .night: return "moon.fill"
+        case .live: return "music.mic"
+        }
+    }
+
+    /// 5 段 EQ 增益（dB），频点 60 / 230 / 910 / 3600 / 14000 Hz。
+    var eqGains: [Float] {
+        switch self {
+        case .original: return [0, 0, 0, 0, 0]
+        case .vocalClear: return [-2, -1, 2, 4, 2]
+        case .bassBoost: return [6, 4, 0, 1, 2]
+        case .surround: return [3, 1, -2, 2, 4]
+        case .bright: return [-1, 0, 1, 3, 5]
+        case .night: return [2, 1, 0, -3, -5]
+        case .live: return [2, 3, 3, 1, -1]
+        }
+    }
+}
+
+/// 灵动岛歌词动效风格。
+enum IslandLyricStyle: String, CaseIterable, Codable, Identifiable {
+    case karaoke
+    case bounce
+    case wave
+    case gradient
+    case neon
+    case minimal
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .karaoke: return "逐字流光"
+        case .bounce: return "逐字弹跳"
+        case .wave: return "波浪起伏"
+        case .gradient: return "渐变扫光"
+        case .neon: return "霓虹发光"
+        case .minimal: return "极简整句"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .karaoke: return "唱到的字依次点亮"
+        case .bounce: return "当前字轻轻弹起"
+        case .wave: return "整句随节拍柔和起伏"
+        case .gradient: return "主色到辅色的渐变文字"
+        case .neon: return "带光晕的霓虹字效"
+        case .minimal: return "只保留整句换色"
+        }
+    }
+}
+
+/// 灵动岛配色。
+enum IslandColorTheme: String, CaseIterable, Codable, Identifiable {
+    case followTheme
+    case neteaseRed
+    case sakura
+    case mint
+    case klein
+    case amber
+    case violet
+    case mono
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .followTheme: return "跟随主题"
+        case .neteaseRed: return "网易红"
+        case .sakura: return "樱花粉"
+        case .mint: return "薄荷绿"
+        case .klein: return "克莱因蓝"
+        case .amber: return "琥珀橙"
+        case .violet: return "紫罗兰"
+        case .mono: return "纯白"
+        }
+    }
+
+    /// (主色, 辅色)；followTheme 返回 nil，由主题决定。
+    var hexPair: (String, String)? {
+        switch self {
+        case .followTheme: return nil
+        case .neteaseRed: return ("E94560", "FF9A9E")
+        case .sakura: return ("F77EB5", "FFD3E7")
+        case .mint: return ("46D5B3", "B5F4D2")
+        case .klein: return ("4D7CFE", "70B5FF")
+        case .amber: return ("FFB74D", "FFE0A3")
+        case .violet: return ("9B7EDE", "CDB4F6")
+        case .mono: return ("FFFFFF", "C9CDD6")
+        }
+    }
+}
+
 enum SampleData {
     static let coverA = URL(string: "https://images.unsplash.com/photo-1519608487953-e999c86e7455?auto=format&fit=crop&w=900&q=80")!
     static let coverB = URL(string: "https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?auto=format&fit=crop&w=900&q=80")!

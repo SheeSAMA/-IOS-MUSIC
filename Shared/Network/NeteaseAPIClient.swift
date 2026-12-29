@@ -6,6 +6,26 @@ struct NeteaseUser: Codable, Hashable {
     let id: Int64
     let nickname: String
     let avatarURL: URL?
+    var backgroundURL: URL?
+    var signature: String = ""
+    var follows: Int = 0
+    var followeds: Int = 0
+    var level: Int = 0
+    var listenSongs: Int = 0
+    var vipType: Int = 0
+}
+
+struct SongURLInfo: Hashable {
+    let url: URL
+    let level: AudioQuality
+    let bitrate: Int
+    let format: String
+
+    var displayText: String {
+        let kbps = bitrate > 0 ? " · \(bitrate / 1000)kbps" : ""
+        let formatText = format.isEmpty ? "" : " · \(format.uppercased())"
+        return "\(level.title)\(formatText)\(kbps)"
+    }
 }
 
 struct QRLoginSession: Hashable {
@@ -91,7 +111,49 @@ actor NeteaseAPIClient {
               let nickname = profile["nickname"] as? String else {
             throw NeteaseAPIError.missingValue("profile")
         }
-        return NeteaseUser(id: id, nickname: nickname, avatarURL: URL(string: profile["avatarUrl"] as? String ?? ""))
+        var user = Self.user(from: profile, id: id, nickname: nickname)
+        // 用户详情里有等级和累计听歌数，拿不到不影响登录。
+        if let detail = try? await requestJSON(path: "/weapi/v1/user/detail/\(id)", parameters: [:]) {
+            user.level = Self.intValue(detail["level"]) ?? user.level
+            user.listenSongs = Self.intValue(detail["listenSongs"]) ?? user.listenSongs
+            if let detailProfile = detail["profile"] as? [String: Any] {
+                let merged = Self.user(from: detailProfile, id: id, nickname: nickname)
+                if user.backgroundURL == nil { user.backgroundURL = merged.backgroundURL }
+                if user.signature.isEmpty { user.signature = merged.signature }
+                if user.follows == 0 { user.follows = merged.follows }
+                if user.followeds == 0 { user.followeds = merged.followeds }
+            }
+        }
+        return user
+    }
+
+    private static func user(from profile: [String: Any], id: Int64, nickname: String) -> NeteaseUser {
+        NeteaseUser(id: id,
+                    nickname: nickname,
+                    avatarURL: neteaseImageURL(profile["avatarUrl"] as? String, size: 300),
+                    backgroundURL: neteaseImageURL(profile["backgroundUrl"] as? String, size: 1080),
+                    signature: profile["signature"] as? String ?? "",
+                    follows: intValue(profile["follows"]) ?? 0,
+                    followeds: intValue(profile["followeds"]) ?? 0,
+                    vipType: intValue(profile["vipType"]) ?? 0)
+    }
+
+    /// 网易云图片接口返回的是 http 地址，会被 ATS 拦掉导致封面空白；
+    /// 统一升级为 https 并带上缩略图参数。
+    static func neteaseImageURL(_ string: String?, size: Int = 300) -> URL? {
+        guard var string, !string.isEmpty else { return nil }
+        if string.hasPrefix("http://") { string = "https://" + string.dropFirst("http://".count) }
+        if string.contains("music.126.net"), !string.contains("param=") {
+            string += (string.contains("?") ? "&" : "?") + "param=\(size)y\(size)"
+        }
+        return URL(string: string)
+    }
+
+    private static func intValue(_ value: Any?) -> Int? {
+        if let number = value as? Int { return number }
+        if let number = value as? Double { return Int(number) }
+        if let string = value as? String { return Int(string) }
+        return nil
     }
 
     func fetchPlaylists(userID: Int64) async throws -> [Playlist] {
@@ -99,7 +161,7 @@ actor NeteaseAPIClient {
         guard let rows = json["playlist"] as? [[String: Any]] else { throw NeteaseAPIError.missingValue("playlist") }
         return rows.compactMap { row in
             guard let id = Self.int64(row["id"]), let name = row["name"] as? String else { return nil }
-            let cover = URL(string: row["coverImgUrl"] as? String ?? "https://music.163.com")!
+            let cover = Self.neteaseImageURL(row["coverImgUrl"] as? String, size: 600) ?? URL(string: "https://music.163.com")!
             return Playlist(id: id, name: name, coverURL: cover, trackCount: row["trackCount"] as? Int ?? 0, songs: [])
         }
     }
@@ -107,9 +169,9 @@ actor NeteaseAPIClient {
     func fetchPlaylistDetail(id: Int64) async throws -> Playlist {
         let json = try await requestJSON(path: "/weapi/v6/playlist/detail", parameters: ["id": "\(id)", "n": "500", "s": "0"])
         guard let playlist = json["playlist"] as? [String: Any], let name = playlist["name"] as? String else { throw NeteaseAPIError.missingValue("playlist") }
-        let cover = URL(string: playlist["coverImgUrl"] as? String ?? "https://music.163.com")!
+        let cover = Self.neteaseImageURL(playlist["coverImgUrl"] as? String, size: 600) ?? URL(string: "https://music.163.com")!
         let rows = playlist["tracks"] as? [[String: Any]] ?? []
-        let songs = rows.compactMap(Self.song(from:))
+        let songs = rows.compactMap { Self.song(from: $0, fallbackCover: cover) }
         return Playlist(id: id, name: name, coverURL: cover, trackCount: songs.count, songs: songs)
     }
 
@@ -119,11 +181,33 @@ actor NeteaseAPIClient {
     }
 
     func fetchSongURL(id: Int64, quality: Int = 320000) async throws -> URL {
-        let level = quality >= 999000 ? "lossless" : (quality >= 320000 ? "exhigh" : "standard")
-        let json = try await requestJSON(path: "/weapi/song/enhance/player/url/v1", parameters: ["ids": "[\(id)]", "level": level, "encodeType": "mp3"])
-        guard let row = (json["data"] as? [[String: Any]])?.first,
-              let urlString = row["url"] as? String, let url = URL(string: urlString) else { throw NeteaseAPIError.playbackUnavailable }
-        return url
+        try await fetchSongURL(id: id, level: AudioQuality.fromLegacyBitrate(quality)).url
+    }
+
+    /// 按所选音质档位取播放地址，拿不到时逐级降级；
+    /// 返回实际拿到的档位、码率和格式，供界面展示。
+    func fetchSongURL(id: Int64, level preferred: AudioQuality) async throws -> SongURLInfo {
+        var lastError: Error = NeteaseAPIError.playbackUnavailable
+        for level in preferred.fallbackChain {
+            do {
+                let json = try await requestJSON(path: "/weapi/song/enhance/player/url/v1",
+                                                 parameters: ["ids": "[\(id)]", "level": level.level, "encodeType": level.encodeType])
+                guard let row = (json["data"] as? [[String: Any]])?.first,
+                      let urlString = row["url"] as? String, !urlString.isEmpty,
+                      let url = URL(string: urlString) else {
+                    lastError = NeteaseAPIError.playbackUnavailable
+                    continue
+                }
+                let actualLevel = (row["level"] as? String).flatMap(AudioQuality.init(rawValue:)) ?? level
+                return SongURLInfo(url: url,
+                                   level: actualLevel,
+                                   bitrate: Self.intValue(row["br"]) ?? 0,
+                                   format: row["type"] as? String ?? "")
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     func fetchLyrics(id: Int64) async throws -> [LyricLine] {
@@ -225,13 +309,20 @@ actor NeteaseAPIClient {
         return object
     }
 
-    private static func song(from row: [String: Any]) -> Song? {
+    private static func song(from row: [String: Any], fallbackCover: URL? = nil) -> Song? {
         guard let id = int64(row["id"]), let title = row["name"] as? String else { return nil }
-        let artists = (row["ar"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.joined(separator: " · ")
-        let album = (row["al"] as? [String: Any])?["name"] as? String ?? ""
-        let coverString = (row["al"] as? [String: Any])?["picUrl"] as? String ?? "https://music.163.com"
-        let duration = (row["dt"] as? Double ?? (row["dt"] as? Int).map(Double.init) ?? 180000) / 1000
-        return Song(id: id, title: title, artist: artists, album: album, coverURL: URL(string: coverString)!, duration: duration, liked: false, playable: true)
+        let artistRows = (row["ar"] as? [[String: Any]]) ?? (row["artists"] as? [[String: Any]]) ?? []
+        let artists = artistRows.compactMap { $0["name"] as? String }.joined(separator: " · ")
+        let albumRow = (row["al"] as? [String: Any]) ?? (row["album"] as? [String: Any])
+        let album = albumRow?["name"] as? String ?? ""
+        let cover = neteaseImageURL(albumRow?["picUrl"] as? String, size: 600)
+            ?? neteaseImageURL(row["picUrl"] as? String, size: 600)
+            ?? fallbackCover
+            ?? URL(string: "https://music.163.com")!
+        let durationValue = (row["dt"] as? Double) ?? (row["duration"] as? Double)
+            ?? (row["dt"] as? Int).map(Double.init) ?? 180000
+        return Song(id: id, title: title, artist: artists, album: album, coverURL: cover,
+                    duration: durationValue / 1000, liked: false, playable: true)
     }
 
     private static func int64(_ value: Any?) -> Int64? {

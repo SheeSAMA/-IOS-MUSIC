@@ -73,7 +73,18 @@ struct SettingsView: View {
     private var accountSection: some View {
         SettingCard(title: "网易云音乐", icon: "music.note.list") {
             HStack(spacing: 11) {
-                Circle().fill(account.isLoggedIn ? theme.primary : .gray.opacity(0.4)).frame(width: 9, height: 9)
+                ZStack {
+                    Circle().fill(account.isLoggedIn ? theme.primary : .gray.opacity(0.4))
+                    if let avatarURL = account.user?.avatarURL {
+                        AsyncImage(url: avatarURL) { phase in
+                            if let image = phase.image { image.resizable().scaledToFill() }
+                        }
+                        .clipShape(Circle())
+                    } else {
+                        Image(systemName: "person.fill").font(.system(size: 15)).foregroundStyle(.white)
+                    }
+                }
+                .frame(width: 38, height: 38)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(account.isLoggedIn ? account.displayName : "尚未登录").font(.system(size: 14, weight: .semibold))
                     Text(account.isLoggedIn ? "歌单与红心已连接" : "扫码后同步歌单、收藏和每日推荐")
@@ -222,34 +233,110 @@ struct SettingsView: View {
 
     private var islandSection: some View {
         SettingCard(title: "灵动岛与锁屏", icon: "rectangle.topthird.inset.filled") {
-            VStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
                 Toggle("播放时显示歌词", isOn: $player.liveActivityEnabled).font(.system(size: 13))
+                Toggle("灵动岛歌词优先", isOn: $player.islandLyricsPriority).font(.system(size: 13))
+                Text("开启后播放时灵动岛显示封面和歌词，而不是系统播放岛；代价是锁屏的系统媒体卡片不显示，控制可用灵动岛和耳机按键。")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Toggle("逐字高亮", isOn: $player.liveWordHighlightEnabled).font(.system(size: 13))
                 Toggle("预览下一句", isOn: $player.liveNextLineEnabled).font(.system(size: 13))
-                HStack {
-                    Text("高亮颜色").font(.system(size: 13))
-                    Spacer()
-                    Button { player.liveAccentFollowsCover.toggle() } label: {
-                        Text(player.liveAccentFollowsCover ? "跟随主题" : "固定主题色")
-                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.primary)
-                    }.buttonStyle(.plain)
+
+                Divider().overlay(.white.opacity(0.06))
+                Text("歌词动效").font(.system(size: 13, weight: .medium))
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(IslandLyricStyle.allCases) { style in
+                        Button { player.islandStyle = style } label: {
+                            VStack(spacing: 3) {
+                                Text("歌词岛")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(player.islandStyle == style ? .white : theme.primary)
+                                Text(style.title)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(player.islandStyle == style ? .white.opacity(0.85) : .secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(player.islandStyle == style ? theme.primary : .white.opacity(0.055),
+                                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                Text(player.islandStyle.subtitle).font(.system(size: 10)).foregroundStyle(.secondary)
+
+                Divider().overlay(.white.opacity(0.06))
+                Text("岛上配色").font(.system(size: 13, weight: .medium))
+                HStack(spacing: 8) {
+                    ForEach(IslandColorTheme.allCases) { colorTheme in
+                        Button { player.islandColor = colorTheme } label: {
+                            Circle()
+                                .fill(colorTheme.hexPair.map { Color(hex: $0.0) } ?? theme.primary)
+                                .frame(width: 27, height: 27)
+                                .overlay(Circle().stroke(.white.opacity(player.islandColor == colorTheme ? 0.95 : 0.12),
+                                                         lineWidth: player.islandColor == colorTheme ? 2 : 1)
+                                    .padding(-3))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(colorTheme.title)
+                    }
+                }
+                Text(player.islandColor.title).font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
     }
 
     private var playbackSection: some View {
-        SettingCard(title: "播放与缓存", icon: "headphones") {
-            VStack(spacing: 13) {
+        SettingCard(title: "音质与音效", icon: "headphones") {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("播放音质").font(.system(size: 13))
+                    Text("当前歌曲音质").font(.system(size: 13, weight: .medium))
                     Spacer()
-                    Picker("播放音质", selection: $player.quality) {
-                        Text("标准").tag(128000)
-                        Text("较高").tag(320000)
-                        Text("极高").tag(999000)
-                    }.pickerStyle(.menu).tint(theme.primary)
+                    if let info = player.currentQualityInfo {
+                        Text(info.displayText)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(theme.primary)
+                            .lineLimit(1)
+                    }
                 }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+                    ForEach(AudioQuality.allCases) { quality in
+                        qualityCard(quality)
+                    }
+                }
+                Text("实际音质以歌曲版权和账号权益为准，拿不到所选档位时会自动降级。切换后当前歌曲会以新音质重新加载并保持进度。")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Divider().overlay(.white.opacity(0.06))
+                HStack {
+                    Text("音效滤镜").font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    Text(player.soundEffect.title)
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.primary)
+                }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(SoundEffectPreset.allCases) { preset in
+                        Button { player.soundEffect = preset } label: {
+                            VStack(spacing: 5) {
+                                Image(systemName: preset.icon)
+                                    .font(.system(size: 15, weight: .semibold))
+                                Text(preset.title)
+                                    .font(.system(size: 11, weight: .medium)).lineLimit(1)
+                            }
+                            .foregroundStyle(player.soundEffect == preset ? .white : .primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(player.soundEffect == preset ? theme.primary : .white.opacity(0.055),
+                                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text(player.soundEffect.subtitle).font(.system(size: 10)).foregroundStyle(.secondary)
+
+                Divider().overlay(.white.opacity(0.06))
                 Toggle("仅 Wi‑Fi 加载高音质", isOn: $player.wifiOnlyHighQuality).font(.system(size: 13))
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
@@ -262,6 +349,50 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func qualityCard(_ quality: AudioQuality) -> some View {
+        let selected = player.audioQuality == quality
+        return Button { player.setAudioQuality(quality) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: quality.icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(selected ? .white : theme.primary)
+                    Spacer(minLength: 0)
+                    if let badge = quality.badge {
+                        Text(badge)
+                            .font(.system(size: 8, weight: .black, design: .rounded))
+                            .foregroundStyle(Color(hex: "3A2A12"))
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(LinearGradient(colors: [Color(hex: "F6D48A"), Color(hex: "D9A94A")],
+                                                       startPoint: .leading, endPoint: .trailing),
+                                        in: Capsule())
+                    }
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.white)
+                    }
+                }
+                Text(quality.title)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(selected ? .white : .primary)
+                    .lineLimit(1)
+                Text(quality.subtitle)
+                    .font(.system(size: 9))
+                    .foregroundStyle(selected ? .white.opacity(0.8) : .secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(11)
+            .background(selected ? theme.primary : .white.opacity(0.055),
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 13)
+                .stroke(selected ? .clear : .white.opacity(0.06), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     private var aboutSection: some View {

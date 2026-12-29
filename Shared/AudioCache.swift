@@ -13,9 +13,9 @@ actor AudioCache {
         return base.appendingPathComponent("LyricsIsland/Lyrics", isDirectory: true)
     }
 
-    func audioURL(for songID: Int64) -> URL? {
+    func audioURL(for songID: Int64, quality: AudioQuality) -> URL? {
         guard let files = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return nil }
-        return files.first { $0.lastPathComponent.hasPrefix("\(songID)-") }
+        return files.first { $0.lastPathComponent.hasPrefix("\(songID)-\(quality.level)-") }
     }
 
     func lyricLines(for songID: Int64) -> [LyricLine]? {
@@ -32,13 +32,13 @@ actor AudioCache {
         } catch { }
     }
 
-    func cacheAudio(from remoteURL: URL, for songID: Int64) async {
+    func cacheAudio(from remoteURL: URL, for songID: Int64, quality: AudioQuality) async {
         do {
             try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
             let (temporaryURL, response) = try await URLSession.shared.download(from: remoteURL)
             if let response = response as? HTTPURLResponse, !(200...299).contains(response.statusCode) { return }
             let ext = remoteURL.pathExtension.isEmpty ? "audio" : remoteURL.pathExtension
-            let destination = root.appendingPathComponent("\(songID)-\(Int(Date().timeIntervalSince1970)).\(ext)")
+            let destination = root.appendingPathComponent("\(songID)-\(quality.level)-\(Int(Date().timeIntervalSince1970)).\(ext)")
             if fileManager.fileExists(atPath: destination.path) { try fileManager.removeItem(at: destination) }
             try fileManager.moveItem(at: temporaryURL, to: destination)
             try trimCache()

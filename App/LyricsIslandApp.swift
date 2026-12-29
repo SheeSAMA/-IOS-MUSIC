@@ -160,33 +160,125 @@ struct CollectionsNavigationView: View {
         .onChange(of: searchText) { query in account.search(query) }
     }
 
+    /// 网易云风格的个性化主页头：背景图 + 头像 + 昵称签名 + 数据 + 快捷入口，无广告。
     private var profileHeader: some View {
-        HStack(spacing: 12) {
-            Button { showLogin = true } label: {
-                ZStack {
-                    Circle().fill(LinearGradient(colors: [theme.primary.opacity(0.8), theme.secondary.opacity(0.6)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    Text(account.displayName.prefix(1)).font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+        ZStack(alignment: .bottomLeading) {
+            // 背景：优先用户主页背景图，其次每日推荐封面
+            AsyncImage(url: account.user?.backgroundURL ?? account.dailySongs.first?.coverURL) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    LinearGradient(colors: [theme.primary.opacity(0.75), theme.secondary.opacity(0.45), Color(hex: "17151C")],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
                 }
-                .frame(width: 44, height: 44)
-                .overlay(Circle().stroke(.white.opacity(0.12), lineWidth: 1))
             }
-            .buttonStyle(.plain)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(account.displayName).font(.system(size: 18, weight: .semibold, design: .rounded))
-                Text(account.isLoggedIn ? "网易云音乐已连接" : "登录后同步你的音乐")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            .frame(height: 252)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            LinearGradient(colors: [.black.opacity(0.08), .black.opacity(0.55), theme.background.opacity(0.96)],
+                           startPoint: .top, endPoint: .bottom)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .bottom, spacing: 12) {
+                    Button { showLogin = true } label: {
+                        ZStack {
+                            Circle().fill(LinearGradient(colors: [theme.primary, theme.secondary],
+                                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                            if let avatarURL = account.user?.avatarURL {
+                                AsyncImage(url: avatarURL) { phase in
+                                    if let image = phase.image { image.resizable().scaledToFill() }
+                                }
+                                .clipShape(Circle())
+                            } else {
+                                Text(account.displayName.prefix(1))
+                                    .font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 68, height: 68)
+                        .overlay(Circle().stroke(.white.opacity(0.85), lineWidth: 2))
+                        .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(account.isLoggedIn ? "账号" : "登录网易云音乐")
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 7) {
+                            Text(account.displayName)
+                                .font(.system(size: 21, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if let user = account.user, user.vipType > 0 {
+                                Text("SVIP")
+                                    .font(.system(size: 9, weight: .black, design: .rounded))
+                                    .foregroundStyle(Color(hex: "3A2A12"))
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(LinearGradient(colors: [Color(hex: "F6D48A"), Color(hex: "D9A94A")],
+                                                               startPoint: .leading, endPoint: .trailing),
+                                                in: Capsule())
+                            }
+                        }
+                        Text(account.user?.signature.isEmpty == false ? account.user!.signature
+                             : (account.isLoggedIn ? "永远不能忘" : "登录后同步你的音乐"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                if let user = account.user {
+                    HStack(spacing: 16) {
+                        profileStat(value: "\(user.follows)", label: "关注")
+                        profileStat(value: "\(user.followeds)", label: "粉丝")
+                        profileStat(value: "Lv.\(user.level)", label: "等级")
+                        profileStat(value: "\(user.listenSongs)", label: "累计听歌")
+                        Spacer(minLength: 0)
+                    }
+                }
+
+                HStack(spacing: 9) {
+                    shortcutCard(icon: "calendar", title: "每日推荐") {
+                        if let daily = account.playlists.first(where: { $0.id == -1 }) { path.append(daily) }
+                    }
+                    shortcutCard(icon: "heart.fill", title: "我喜欢的") {
+                        if let favorites = account.playlists.first(where: { $0.name == "我喜欢的音乐" }) { path.append(favorites) }
+                    }
+                    shortcutCard(icon: "music.note.list", title: "我的歌单") {
+                        if let first = account.playlists.first(where: { $0.id != -1 }) { path.append(first) }
+                    }
+                    shortcutCard(icon: account.isLoggedIn ? "arrow.clockwise" : "qrcode",
+                                 title: account.isLoggedIn ? "同步" : "扫码登录") {
+                        if account.isLoggedIn { Task { await account.refresh() } } else { showLogin = true }
+                    }
+                }
             }
-            Spacer()
-            Button { showLogin = true } label: {
-                Image(systemName: account.isLoggedIn ? "person.crop.circle.badge.checkmark" : "gearshape")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.84))
-                    .frame(width: 40, height: 40)
-                    .background(.white.opacity(0.055), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(account.isLoggedIn ? "账号" : "登录网易云音乐")
+            .padding(16)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white.opacity(0.09), lineWidth: 1))
+        .shadow(color: .black.opacity(0.22), radius: 18, y: 9)
+    }
+
+    private func profileStat(value: String, label: String) -> some View {
+        HStack(spacing: 4) {
+            Text(value).font(.system(size: 13, weight: .bold, design: .rounded)).foregroundStyle(.white)
+            Text(label).font(.system(size: 11)).foregroundStyle(.white.opacity(0.72))
+        }
+    }
+
+    private func shortcutCard(icon: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 16, weight: .semibold))
+                Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 11)
+            .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.1), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
     }
 
     private var dailyFeature: some View {

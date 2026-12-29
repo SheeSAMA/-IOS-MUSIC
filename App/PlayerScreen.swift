@@ -85,6 +85,33 @@ struct PlayerScreen: View {
                 Button { player.setMode(.shuffle) } label: { Label("随机播放", systemImage: "shuffle") }
                 Button { player.setMode(.repeatOne) } label: { Label("单曲循环", systemImage: "repeat.1") }
                 Divider()
+                Menu("播放音质") {
+                    ForEach(AudioQuality.allCases) { quality in
+                        Button {
+                            player.setAudioQuality(quality)
+                        } label: {
+                            if player.audioQuality == quality {
+                                Label(quality.title, systemImage: "checkmark")
+                            } else {
+                                Text(quality.title)
+                            }
+                        }
+                    }
+                }
+                Menu("音效滤镜") {
+                    ForEach(SoundEffectPreset.allCases) { preset in
+                        Button {
+                            player.soundEffect = preset
+                        } label: {
+                            if player.soundEffect == preset {
+                                Label(preset.title, systemImage: "checkmark")
+                            } else {
+                                Text(preset.title)
+                            }
+                        }
+                    }
+                }
+                Divider()
                 Button("播放速度 0.75×") { player.setPlaybackRate(0.75) }
                 Button("播放速度 1×") { player.setPlaybackRate(1) }
                 Button("播放速度 1.25×") { player.setPlaybackRate(1.25) }
@@ -136,6 +163,22 @@ struct PlayerScreen: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white.opacity(0.63))
                     .lineLimit(1)
+                HStack(spacing: 6) {
+                    if let info = player.currentQualityInfo {
+                        Text(info.displayText)
+                            .font(.system(size: 9, weight: .bold, design: .rounded))
+                            .foregroundStyle(theme.primary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .overlay(Capsule().stroke(theme.primary.opacity(0.6), lineWidth: 0.7))
+                    }
+                    if player.soundEffect != .original {
+                        Text(player.soundEffect.title)
+                            .font(.system(size: 9, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 0.7))
+                    }
+                }
             }
             Spacer(minLength: 6)
             Button {

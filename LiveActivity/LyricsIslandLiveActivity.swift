@@ -1,5 +1,6 @@
 import ActivityKit
 import SwiftUI
+import UIKit
 import WidgetKit
 
 @main
@@ -57,7 +58,7 @@ private struct CompactLeadingLyrics: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            ActivityArtwork(url: context.attributes.coverURL, cornerRadius: 8)
+            ActivityArtwork(url: context.attributes.coverURL, fileName: context.attributes.coverFileName, cornerRadius: 8)
                 .frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 1) {
                 if context.state.isInterlude {
@@ -98,7 +99,7 @@ private struct MinimalActivityView: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            ActivityArtwork(url: context.attributes.coverURL, cornerRadius: 6)
+            ActivityArtwork(url: context.attributes.coverURL, fileName: context.attributes.coverFileName, cornerRadius: 6)
                 .frame(width: 20, height: 20)
             Text(context.state.isInterlude ? "♪" : (context.state.lyricLine.isEmpty ? context.attributes.songTitle : context.state.lyricLine))
                 .font(.system(size: 12.5, weight: .semibold))
@@ -113,7 +114,7 @@ private struct ExpandedArtwork: View {
     let context: ActivityViewContext<LyricsIslandAttributes>
 
     var body: some View {
-        ActivityArtwork(url: context.attributes.coverURL, cornerRadius: 12)
+        ActivityArtwork(url: context.attributes.coverURL, fileName: context.attributes.coverFileName, cornerRadius: 12)
             .frame(width: 52, height: 52)
     }
 }
@@ -213,7 +214,7 @@ private struct LockScreenLyricsView: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            ActivityArtwork(url: context.attributes.coverURL, cornerRadius: 13)
+            ActivityArtwork(url: context.attributes.coverURL, fileName: context.attributes.coverFileName, cornerRadius: 13)
                 .frame(width: 64, height: 64)
             VStack(alignment: .leading, spacing: 7) {
                 HStack(alignment: .center, spacing: 8) {
@@ -272,23 +273,35 @@ private struct LockScreenLyricsView: View {
 
 private struct ActivityArtwork: View {
     let url: String
+    var fileName: String = ""
     var cornerRadius: CGFloat = 8
 
     var body: some View {
-        AsyncImage(url: URL(string: url)) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
+        Group {
+            if let localImage {
+                Image(uiImage: localImage).resizable().scaledToFill()
             } else {
-                ZStack {
-                    LinearGradient(colors: [Color(hex: "34313D"), Color(hex: "17151C")], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Image(systemName: "waveform")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color(hex: "E94560"))
+                AsyncImage(url: URL(string: url)) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        ZStack {
+                            LinearGradient(colors: [Color(hex: "34313D"), Color(hex: "17151C")], startPoint: .topLeading, endPoint: .bottomTrailing)
+                            Image(systemName: "waveform")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Color(hex: "E94560"))
+                        }
+                    }
                 }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 0.5))
+    }
+
+    private var localImage: UIImage? {
+        guard !fileName.isEmpty, let container = AppGroup.containerURL else { return nil }
+        return UIImage(contentsOfFile: container.appendingPathComponent(fileName).path)
     }
 }
 
@@ -352,26 +365,68 @@ private struct ActivityLyricText: View {
     let size: CGFloat
     let weight: Font.Weight
 
+    private var style: IslandLyricStyle { IslandLyricStyle(rawValue: state.islandStyle) ?? .karaoke }
+    private var accent: Color { Color(hex: state.accentHex) }
+    private var secondary: Color { Color(hex: state.secondaryHex) }
+
     var body: some View {
         TimelineView(.animation(minimumInterval: 0.1, paused: !state.isPlaying)) { timeline in
             let playhead = state.playbackPosition + (state.isPlaying ? max(0, timeline.date.timeIntervalSince(state.anchorDate)) : 0)
-            if state.currentWords.isEmpty {
-                Text(fallback)
-                    .font(lyricFont(size: size, weight: weight, name: state.lyricFontName))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-            } else {
-                HStack(spacing: 0) {
-                    ForEach(Array(state.currentWords.enumerated()), id: \.offset) { _, word in
-                        Text(word.text)
-                            .foregroundStyle(playhead >= word.start ? Color(hex: state.accentHex) : .white.opacity(0.68))
-                    }
-                }
+            content(playhead: playhead)
                 .font(lyricFont(size: size, weight: weight, name: state.lyricFontName))
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
                 .accessibilityLabel(fallback)
+        }
+    }
+
+    @ViewBuilder
+    private func content(playhead: TimeInterval) -> some View {
+        switch style {
+        case .minimal:
+            Text(fallback).foregroundStyle(accent)
+        case .gradient:
+            Text(fallback)
+                .foregroundStyle(LinearGradient(colors: [accent, secondary],
+                                                startPoint: .leading, endPoint: .trailing))
+        case .neon:
+            Text(fallback)
+                .foregroundStyle(accent)
+                .shadow(color: accent.opacity(0.85), radius: 6)
+                .shadow(color: secondary.opacity(0.5), radius: 12)
+        case .karaoke, .bounce, .wave:
+            if state.currentWords.isEmpty {
+                Text(fallback).foregroundStyle(accent)
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(Array(state.currentWords.enumerated()), id: \.offset) { index, word in
+                        wordView(word: word, index: index, playhead: playhead)
+                    }
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func wordView(word: LyricWord, index: Int, playhead: TimeInterval) -> some View {
+        let spoken = playhead >= word.start
+        let active = playhead >= word.start && playhead < word.end
+        let progress = min(1, max(0, (playhead - word.start) / max(0.001, word.end - word.start)))
+        Text(word.text)
+            .foregroundStyle(spoken ? accent : .white.opacity(0.68))
+            .shadow(color: style == .karaoke && spoken ? accent.opacity(0.45) : .clear, radius: 5)
+            .offset(y: offsetY(index: index, active: active, progress: progress, playhead: playhead))
+            .scaleEffect(style == .bounce && active ? 1 + 0.18 * sin(progress * .pi) : 1)
+    }
+
+    private func offsetY(index: Int, active: Bool, progress: Double, playhead: TimeInterval) -> CGFloat {
+        switch style {
+        case .bounce:
+            return active ? -3.5 * sin(progress * .pi) : 0
+        case .wave:
+            return state.isPlaying ? CGFloat(sin(playhead * 4 + Double(index) * 0.55)) * 2.2 : 0
+        default:
+            return 0
         }
     }
 }

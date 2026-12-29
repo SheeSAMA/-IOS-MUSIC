@@ -18,8 +18,30 @@ final class PlayerStore: ObservableObject {
     @Published var mode: PlaybackMode = .sequence
     @Published var errorMessage: String?
     @Published private(set) var isLoading = false
-    @Published var quality: Int {
-        didSet { preferences.set(quality, forKey: "lyrics-island.quality") }
+    @Published var audioQuality: AudioQuality {
+        didSet { preferences.set(audioQuality.rawValue, forKey: "lyrics-island.audio-quality") }
+    }
+    @Published private(set) var currentQualityInfo: SongURLInfo?
+    @Published var soundEffect: SoundEffectPreset {
+        didSet {
+            preferences.set(soundEffect.rawValue, forKey: "lyrics-island.sound-effect")
+            eqProcessor.setGains(soundEffect.eqGains)
+        }
+    }
+    @Published var islandStyle: IslandLyricStyle {
+        didSet { preferences.set(islandStyle.rawValue, forKey: "lyrics-island.island-style"); updateActivity(force: true) }
+    }
+    @Published var islandColor: IslandColorTheme {
+        didSet { preferences.set(islandColor.rawValue, forKey: "lyrics-island.island-color"); updateActivity(force: true) }
+    }
+    /// 开启时不发布系统 Now Playing 信息，让灵动岛在播放时也显示歌词 Live Activity，
+    /// 而不是被系统播放岛（封面+波形）占住。代价是锁屏系统媒体卡片不显示。
+    @Published var islandLyricsPriority: Bool {
+        didSet {
+            preferences.set(islandLyricsPriority, forKey: "lyrics-island.island-lyrics-priority")
+            updateNowPlayingInfo()
+            if isPlaying { startActivityIfNeeded(); updateActivity(force: true) }
+        }
     }
     @Published var wifiOnlyHighQuality: Bool {
         didSet { preferences.set(wifiOnlyHighQuality, forKey: "lyrics-island.wifi-only-high-quality") }
@@ -58,22 +80,34 @@ final class PlayerStore: ObservableObject {
     private var lastActivityLineIndex = Int.min
     private var lastActivityUpdateAt: Date = .distantPast
     private var nowPlayingArtworkTask: Task<Void, Never>?
+    private let eqProcessor = AudioEQProcessor()
     private var progressUpdateTask: Task<Void, Never>?
 
     private struct PreloadedTrack {
         let url: URL
         let lyrics: [LyricLine]
+        var qualityInfo: SongURLInfo?
     }
 
     init(api: NeteaseAPIClient = .shared, themeStore: ThemeStore? = nil) {
         self.api = api
         self.themeStore = themeStore
-        quality = preferences.object(forKey: "lyrics-island.quality") as? Int ?? 320000
+        if let savedQuality = preferences.string(forKey: "lyrics-island.audio-quality"),
+           let parsed = AudioQuality(rawValue: savedQuality) {
+            audioQuality = parsed
+        } else {
+            audioQuality = AudioQuality.fromLegacyBitrate(preferences.object(forKey: "lyrics-island.quality") as? Int ?? 320000)
+        }
+        soundEffect = SoundEffectPreset(rawValue: preferences.string(forKey: "lyrics-island.sound-effect") ?? "") ?? .original
+        islandStyle = IslandLyricStyle(rawValue: preferences.string(forKey: "lyrics-island.island-style") ?? "") ?? .karaoke
+        islandColor = IslandColorTheme(rawValue: preferences.string(forKey: "lyrics-island.island-color") ?? "") ?? .followTheme
+        islandLyricsPriority = preferences.object(forKey: "lyrics-island.island-lyrics-priority") as? Bool ?? true
         wifiOnlyHighQuality = preferences.object(forKey: "lyrics-island.wifi-only-high-quality") as? Bool ?? true
         liveActivityEnabled = preferences.object(forKey: "lyrics-island.live-activity-enabled") as? Bool ?? true
         liveWordHighlightEnabled = preferences.object(forKey: "lyrics-island.live-word-highlight-enabled") as? Bool ?? true
         liveNextLineEnabled = preferences.object(forKey: "lyrics-island.live-next-line-enabled") as? Bool ?? true
         liveAccentFollowsCover = preferences.object(forKey: "lyrics-island.live-accent-follows-cover") as? Bool ?? true
+        eqProcessor.setGains(soundEffect.eqGains)
         configureAudioSession()
         installPeriodicObserver()
         installRemoteCommands()
@@ -123,6 +157,17 @@ final class PlayerStore: ObservableObject {
         Task { await loadAndPlay(song, refreshURL: false) }
     }
 
+    /// 切换音质后立即以新档位重新加载当前歌曲，并保持播放进度。
+    func setAudioQuality(_ quality: AudioQuality) {
+        guard quality != audioQuality else { return }
+        audioQuality = quality
+        preloaded.removeAll()
+        guard let song = currentSong, player.currentItem != nil else { return }
+        let resumeAt = currentTime
+        let wasPlaying = isPlaying
+        Task { await loadAndPlay(song, refreshURL: true, resumeAt: resumeAt, autoplay: wasPlaying) }
+    }
+
     func setMode(_ newMode: PlaybackMode) {
         mode = newMode
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -159,6 +204,7 @@ final class PlayerStore: ObservableObject {
             player.play()
             isPlaying = true
             updateNowPlayingInfo()
+            startActivityIfNeeded()
             updateActivity(force: true)
         } else if let currentSong {
             play(currentSong)
@@ -284,14 +330,14 @@ final class PlayerStore: ObservableObject {
         return index
     }
 
-    private func loadAndPlay(_ song: Song, refreshURL: Bool) async {
+    private func loadAndPlay(_ song: Song, refreshURL: Bool, resumeAt: TimeInterval = 0, autoplay: Bool = true) async {
         guard song.playable else {
             errorMessage = "這首歌曲不可播放，已跳过"
             next()
             return
         }
         currentSong = song
-        currentTime = 0
+        currentTime = resumeAt
         duration = song.duration
         currentLineIndex = -1
         currentWordIndex = -1
@@ -305,42 +351,57 @@ final class PlayerStore: ObservableObject {
             if !refreshURL, let cached = preloaded.removeValue(forKey: song.id) {
                 track = cached
             } else {
-                let cachedAudio = refreshURL ? nil : await AudioCache.shared.audioURL(for: song.id)
+                let cachedAudio = refreshURL ? nil : await AudioCache.shared.audioURL(for: song.id, quality: audioQuality)
                 let cachedLyrics = await AudioCache.shared.lyricLines(for: song.id)
                 let url: URL
                 let fetchedLyrics: [LyricLine]
+                var fetchedQuality: SongURLInfo?
                 if let cachedAudio {
                     url = cachedAudio
+                    fetchedQuality = SongURLInfo(url: cachedAudio, level: audioQuality, bitrate: 0, format: cachedAudio.pathExtension)
                     if let cachedLyrics {
                         fetchedLyrics = cachedLyrics
                     } else {
                         fetchedLyrics = (try? await api.fetchLyrics(id: song.id)) ?? []
                     }
                 } else {
-                    url = try await api.fetchSongURL(id: song.id, quality: quality)
+                    let info = try await api.fetchSongURL(id: song.id, level: audioQuality)
+                    url = info.url
+                    fetchedQuality = info
                     if let cachedLyrics {
                         fetchedLyrics = cachedLyrics
                     } else {
                         fetchedLyrics = (try? await api.fetchLyrics(id: song.id)) ?? []
                     }
                     if !fetchedLyrics.isEmpty { await AudioCache.shared.saveLyrics(fetchedLyrics, for: song.id) }
-                    Task { await AudioCache.shared.cacheAudio(from: url, for: song.id) }
+                    Task { [audioQuality] in await AudioCache.shared.cacheAudio(from: url, for: song.id, quality: audioQuality) }
                 }
-                track = PreloadedTrack(url: url, lyrics: fetchedLyrics)
+                track = PreloadedTrack(url: url, lyrics: fetchedLyrics, qualityInfo: fetchedQuality)
             }
             guard currentSong?.id == song.id else { return }
             lyrics = track.lyrics.isEmpty ? (SampleData.lyrics[song.id] ?? []) : track.lyrics
+            currentQualityInfo = track.qualityInfo
             let item = AVPlayerItem(url: track.url)
             item.preferredForwardBufferDuration = 8
+            await attachEQ(to: item)
+            guard currentSong?.id == song.id else { return }
             player.replaceCurrentItem(with: item)
-            player.play()
-            if playbackRate != 1 { player.rate = playbackRate }
-            isPlaying = true
+            if resumeAt > 0 {
+                await player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600),
+                                  toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            if autoplay {
+                player.play()
+                if playbackRate != 1 { player.rate = playbackRate }
+            }
+            isPlaying = autoplay
             isLoading = false
             duration = item.asset.duration.seconds.isFinite && item.asset.duration.seconds > 0 ? item.asset.duration.seconds : song.duration
-            updateLyricPosition(at: 0)
+            updateLyricPosition(at: resumeAt)
             updateNowPlayingInfo()
-            startActivityIfNeeded()
+            let coverFileName = await saveCoverToAppGroup(song)
+            guard currentSong?.id == song.id else { return }
+            startActivityIfNeeded(coverFileName: coverFileName)
             updateActivity(force: true)
             preloadNext(after: song)
         } catch {
@@ -366,11 +427,11 @@ final class PlayerStore: ObservableObject {
         guard let nextSong, preloaded[nextSong.id] == nil else { return }
         Task {
             do {
-                async let url = api.fetchSongURL(id: nextSong.id)
+                async let info = api.fetchSongURL(id: nextSong.id, level: audioQuality)
                 async let lyricLines = api.fetchLyrics(id: nextSong.id)
-                let value = try await url
+                let value = try await info
                 let words = (try? await lyricLines) ?? []
-                preloaded[nextSong.id] = PreloadedTrack(url: value, lyrics: words)
+                preloaded[nextSong.id] = PreloadedTrack(url: value.url, lyrics: words, qualityInfo: value)
             } catch {
                 // A failed prefetch does not interrupt the current item. The URL is fetched when needed.
             }
@@ -490,6 +551,11 @@ final class PlayerStore: ObservableObject {
     }
 
     private func updateNowPlayingInfo() {
+        // 歌词优先时不发布 Now Playing，避免系统播放岛盖住歌词 Live Activity。
+        if islandLyricsPriority && liveActivityEnabled {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
         guard let song = currentSong else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
@@ -518,13 +584,14 @@ final class PlayerStore: ObservableObject {
     }
 
     private func updateNowPlayingProgress() {
+        if islandLyricsPriority && liveActivityEnabled { return }
         guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    private func startActivityIfNeeded() {
+    private func startActivityIfNeeded(coverFileName: String? = nil) {
         guard liveActivityEnabled, ActivityAuthorizationInfo().areActivitiesEnabled, let song = currentSong else { return }
         if let current = Activity<LyricsIslandAttributes>.activities.first(where: { $0.attributes.songTitle == song.title && $0.attributes.artist == song.artist }) {
             currentActivity = current
@@ -534,6 +601,7 @@ final class PlayerStore: ObservableObject {
         let attributes = LyricsIslandAttributes(songTitle: song.title,
                                                 artist: song.artist,
                                                 coverURL: song.coverURL.absoluteString,
+                                                coverFileName: coverFileName ?? Self.existingCoverFileName(for: song),
                                                 duration: duration)
         let state = activityState()
         do {
@@ -562,9 +630,9 @@ final class PlayerStore: ObservableObject {
                                                    isInterlude: interlude,
                                                    secondsUntilNextLine: untilNext,
                                                    lyricFontName: themeStore?.lyricFontName,
-                                                   accentHex: liveAccentFollowsCover
-                                                    ? (themeStore?.customPrimaryHex ?? themeStore?.preset.primaryHex ?? "E94560")
-                                                    : "E94560")
+                                                   accentHex: islandAccentHex,
+                                                   secondaryHex: islandSecondaryHex,
+                                                   islandStyle: islandStyle.rawValue)
     }
 
     private func updateActivity(force: Bool) {
@@ -577,6 +645,58 @@ final class PlayerStore: ObservableObject {
             await activity.update(using: state)
             lastActivityLineIndex = currentLineIndex
             lastActivityUpdateAt = .now
+        }
+    }
+
+    private var islandAccentHex: String {
+        if let pair = islandColor.hexPair { return pair.0 }
+        return liveAccentFollowsCover
+            ? (themeStore?.customPrimaryHex ?? themeStore?.preset.primaryHex ?? "E94560")
+            : "E94560"
+    }
+
+    private var islandSecondaryHex: String {
+        if let pair = islandColor.hexPair { return pair.1 }
+        return themeStore?.preset.secondaryHex ?? "FF9A9E"
+    }
+
+    private func attachEQ(to item: AVPlayerItem) async {
+        guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
+              let tap = eqProcessor.makeTap() else { return }
+        let parameters = AVMutableAudioMixInputParameters(track: track)
+        parameters.audioTapProcessor = tap
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [parameters]
+        item.audioMix = mix
+    }
+
+    private static func coverFileName(for song: Song) -> String { "cover-\(song.id).jpg" }
+
+    private static func existingCoverFileName(for song: Song) -> String {
+        guard let container = AppGroup.containerURL else { return "" }
+        let name = coverFileName(for: song)
+        return FileManager.default.fileExists(atPath: container.appendingPathComponent(name).path) ? name : ""
+    }
+
+    /// 把封面下载到 App Group，灵动岛扩展直接读本地图，播放时也能稳定显示封面。
+    private func saveCoverToAppGroup(_ song: Song) async -> String {
+        let existing = Self.existingCoverFileName(for: song)
+        if !existing.isEmpty { return existing }
+        guard let container = AppGroup.containerURL,
+              let (data, _) = try? await URLSession.shared.data(from: song.coverURL),
+              let image = UIImage(data: data) else { return "" }
+        let target = CGSize(width: 240, height: 240)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        guard let jpeg = resized.jpegData(compressionQuality: 0.82) else { return "" }
+        let name = Self.coverFileName(for: song)
+        do {
+            try jpeg.write(to: container.appendingPathComponent(name), options: .atomic)
+            return name
+        } catch {
+            return ""
         }
     }
 
