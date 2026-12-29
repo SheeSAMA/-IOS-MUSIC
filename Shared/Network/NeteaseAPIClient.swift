@@ -177,7 +177,7 @@ actor NeteaseAPIClient {
 
     func fetchDailyRecommendations() async throws -> [Song] {
         let json = try await requestJSON(path: "/weapi/v1/discovery/recommend/songs", parameters: [:])
-        return ((json["dailySongs"] as? [[String: Any]]) ?? []).compactMap(Self.song(from:))
+        return ((json["dailySongs"] as? [[String: Any]]) ?? []).compactMap { Self.song(from: $0) }
     }
 
     func fetchSongURL(id: Int64, quality: Int = 320000) async throws -> URL {
@@ -223,7 +223,7 @@ actor NeteaseAPIClient {
 
     func search(keyword: String) async throws -> [Song] {
         let json = try await requestJSON(path: "/weapi/cloudsearch/pc", parameters: ["s": keyword, "type": "1", "offset": "0", "limit": "30"])
-        return (((json["result"] as? [String: Any])?["songs"] as? [[String: Any]]) ?? []).compactMap(Self.song(from:))
+        return (((json["result"] as? [String: Any])?["songs"] as? [[String: Any]]) ?? []).compactMap { Self.song(from: $0) }
     }
 
     /// eapi request used by the current QR login flow. `allowedCodes`

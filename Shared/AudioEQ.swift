@@ -55,7 +55,7 @@ final class AudioEQProcessor {
         let status = MTAudioProcessingTapCreate(
             kCFAllocatorDefault,
             &callbacks,
-            MTAudioProcessingTapCreationFlags.postEffects,
+            kMTAudioProcessingTapCreationFlag_PostEffects,
             &tap
         )
         return status == noErr ? tap : nil
