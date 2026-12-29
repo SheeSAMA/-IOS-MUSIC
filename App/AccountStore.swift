@@ -7,6 +7,8 @@ final class AccountStore: ObservableObject {
     @Published var playlists: [Playlist] = SampleData.playlists
     @Published var dailySongs: [Song] = Array(SampleData.songs.prefix(5))
     @Published var searchResults: [Song] = []
+    @Published var qqSearchResults: [Song] = []
+    @Published var qqPlaylists: [Playlist] = []
     @Published var isSearching = false
     @Published var isRefreshing = false
     @Published var isLoadingPlaylistID: Int64?
@@ -75,6 +77,7 @@ final class AccountStore: ObservableObject {
         searchTask?.cancel()
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             searchResults = []
+            qqSearchResults = []
             isSearching = false
             return
         }
@@ -82,12 +85,11 @@ final class AccountStore: ObservableObject {
             isSearching = true
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            do {
-                searchResults = try await api.search(keyword: query)
-                lastError = nil
-            } catch {
-                lastError = error.localizedDescription
-            }
+            async let netease = try? api.search(keyword: query)
+            async let qq = try? QQMusicAPI.shared.search(keyword: query)
+            searchResults = await netease ?? []
+            qqSearchResults = await qq ?? []
+            lastError = nil
             isSearching = false
         }
     }

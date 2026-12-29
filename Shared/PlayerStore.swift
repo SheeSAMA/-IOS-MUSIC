@@ -65,6 +65,22 @@ final class PlayerStore: ObservableObject {
     @Published private(set) var cachedSongCount = 0
     @Published private(set) var cacheSizeText = "0 MB"
     @Published var playbackRate: Float = 1
+    @Published var sleepTimerMinutes: Int = 0
+    private var sleepTimerTask: Task<Void, Never>?
+
+    func setSleepTimer(minutes: Int) {
+        sleepTimerMinutes = minutes
+        sleepTimerTask?.cancel()
+        guard minutes > 0 else { return }
+        sleepTimerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if self?.isPlaying == true { self?.togglePlayback() }
+                self?.sleepTimerMinutes = 0
+            }
+        }
+    }
 
     let player = AVPlayer()
     private let api: NeteaseAPIClient
@@ -362,8 +378,17 @@ final class PlayerStore: ObservableObject {
                     if let cachedLyrics {
                         fetchedLyrics = cachedLyrics
                     } else {
-                        fetchedLyrics = (try? await api.fetchLyrics(id: song.id)) ?? []
+                        fetchedLyrics = song.source == .qq ? ((try? await QQMusicAPI.shared.fetchLyrics(song: song)) ?? []) : ((try? await api.fetchLyrics(id: song.id)) ?? [])
                     }
+                } else if song.source == .qq {
+                    url = try await QQMusicAPI.shared.fetchSongURL(song: song)
+                    fetchedQuality = SongURLInfo(url: url, level: .exhigh, bitrate: 128000, format: "mp3")
+                    if let cachedLyrics {
+                        fetchedLyrics = cachedLyrics
+                    } else {
+                        fetchedLyrics = (try? await QQMusicAPI.shared.fetchLyrics(song: song)) ?? []
+                    }
+                    if !fetchedLyrics.isEmpty { await AudioCache.shared.saveLyrics(fetchedLyrics, for: song.id) }
                 } else {
                     let info = try await api.fetchSongURL(id: song.id, level: audioQuality)
                     url = info.url
@@ -424,7 +449,7 @@ final class PlayerStore: ObservableObject {
         } else {
             nextSong = queue.first
         }
-        guard let nextSong, preloaded[nextSong.id] == nil else { return }
+        guard let nextSong, nextSong.source == .netease, preloaded[nextSong.id] == nil else { return }
         Task {
             do {
                 async let info = api.fetchSongURL(id: nextSong.id, level: audioQuality)

@@ -32,6 +32,7 @@ struct LyricsIslandApp: App {
 enum MainTab: Hashable {
     case collections
     case daily
+    case social
     case settings
 }
 
@@ -50,6 +51,7 @@ struct LyricsIslandRootView: View {
                     switch selectedTab {
                     case .collections: CollectionsNavigationView(onOpenPlayer: { showingPlayer = true })
                     case .daily: DailyView(onOpenPlayer: { showingPlayer = true })
+                    case .social: SocialView(onOpenPlayer: { showingPlayer = true })
                     case .settings: SettingsView()
                     }
                 }
@@ -97,6 +99,7 @@ struct MainTabBar: View {
         HStack(spacing: 0) {
             tab(.collections, icon: "square.stack.3d.up", title: "歌单")
             tab(.daily, icon: "sparkles", title: "每日推荐")
+            tab(.social, icon: "person.2.wave.2", title: "社交")
             tab(.settings, icon: "slider.horizontal.3", title: "设置")
         }
         .padding(.top, 8)
@@ -349,6 +352,15 @@ struct CollectionsNavigationView: View {
                     player.play(song: song, queue: account.searchResults)
                     onOpenPlayer()
                 } onLike: { account.setLiked(song, liked: !song.liked) }
+            }
+            if !account.qqSearchResults.isEmpty {
+                Text("QQ音乐").font(.system(size: 15, weight: .bold, design: .rounded)).padding(.top, 8)
+                ForEach(account.qqSearchResults) { song in
+                    SongRow(song: song, index: nil) {
+                        player.play(song: song, queue: account.qqSearchResults)
+                        onOpenPlayer()
+                    } onLike: {}
+                }
             }
         }
     }

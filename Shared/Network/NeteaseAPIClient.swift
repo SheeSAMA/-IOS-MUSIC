@@ -226,6 +226,186 @@ actor NeteaseAPIClient {
         return (((json["result"] as? [String: Any])?["songs"] as? [[String: Any]]) ?? []).compactMap { Self.song(from: $0) }
     }
 
+
+    // MARK: - 评论 / 私信 / 一起听
+
+    private var csrfToken: String {
+        guard let cookie = keychain.readCookie() else { return "" }
+        for part in cookie.split(separator: ";") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            if kv.count == 2, kv[0].trimmingCharacters(in: .whitespaces) == "__csrf" {
+                return kv[1].trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return ""
+    }
+
+    func fetchComments(songID: Int64) async throws -> [MusicComment] {
+        let json = try await requestJSON(path: "/weapi/v1/resource/comments/R_SO_4_\(songID)",
+                                         parameters: ["rid": "R_SO_4_\(songID)", "offset": "0", "total": "true",
+                                                      "limit": "30", "csrf_token": csrfToken])
+        let hot = (json["hotComments"] as? [[String: Any]]) ?? []
+        let latest = (json["comments"] as? [[String: Any]]) ?? []
+        var seen = Set<Int64>()
+        return (hot + latest).compactMap { row -> MusicComment? in
+            guard let id = Self.int64(row["commentId"]), seen.insert(id).inserted else { return nil }
+            let user = row["user"] as? [String: Any]
+            return MusicComment(id: id,
+                                nickname: user?["nickname"] as? String ?? "网易云用户",
+                                avatarURL: Self.neteaseImageURL(user?["avatarUrl"] as? String, size: 100),
+                                content: row["content"] as? String ?? "",
+                                likedCount: Self.intValue(row["likedCount"]) ?? 0,
+                                liked: row["liked"] as? Bool ?? false,
+                                timeText: row["timeStr"] as? String ?? "",
+                                source: .netease)
+        }
+    }
+
+    func postComment(songID: Int64, content: String) async throws {
+        _ = try await requestJSON(path: "/weapi/resource/comments/add",
+                                  parameters: ["threadId": "R_SO_4_\(songID)", "content": content,
+                                               "commentId": "", "csrf_token": csrfToken])
+    }
+
+    func likeComment(songID: Int64, commentID: Int64, liked: Bool) async throws {
+        _ = try await requestJSON(path: "/weapi/v1/comment/like",
+                                  parameters: ["threadId": "R_SO_4_\(songID)", "commentId": "\(commentID)",
+                                               "type": liked ? "1" : "0", "csrf_token": csrfToken])
+    }
+
+    private static func parseTogetherInvite(_ text: String) -> (roomID: String, inviterID: Int64?)? {
+        // 一起听邀请私信里带 roomId / inviterId（JSON 或链接参数）
+        func value(_ key: String) -> String? {
+            for pattern in ["\"\(key)\"\\s*:\\s*\"?(\\d+)", "\(key)=(\\d+)"] {
+                if let regex = try? NSRegularExpression(pattern: pattern),
+                   let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                   let range = Range(match.range(at: 1), in: text) {
+                    return String(text[range])
+                }
+            }
+            return nil
+        }
+        guard text.contains("一起听") || text.contains("roomId") || text.contains("listentogether"),
+              let room = value("roomId") else { return nil }
+        return (room, value("inviterId").flatMap(Int64.init))
+    }
+
+    private static func messageText(_ raw: String) -> String {
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return raw }
+        if let msg = obj["msg"] as? String, !msg.isEmpty { return msg }
+        switch Self.intValue(obj["type"]) {
+        case 6: return "[一起听邀请]"
+        case 1: return "[分享歌曲]"
+        case 2: return "[分享歌单]"
+        case 3: return "[分享专辑]"
+        default: return obj["title"] as? String ?? "[消息]"
+        }
+    }
+
+    func fetchPrivateConversations() async throws -> [PrivateConversation] {
+        let json = try await requestJSON(path: "/weapi/msg/private/users",
+                                         parameters: ["offset": "0", "limit": "30", "total": "true", "csrf_token": csrfToken])
+        let rows = (json["msgs"] as? [[String: Any]]) ?? []
+        return rows.compactMap { row in
+            guard let user = row["fromUser"] as? [String: Any],
+                  let uid = Self.int64(user["userId"]) else { return nil }
+            let raw = row["lastMsg"] as? String ?? ""
+            let invite = Self.parseTogetherInvite(raw)
+            return PrivateConversation(userID: uid,
+                                       nickname: user["nickname"] as? String ?? "网易云用户",
+                                       avatarURL: Self.neteaseImageURL(user["avatarUrl"] as? String, size: 100),
+                                       lastText: Self.messageText(raw),
+                                       unread: Self.intValue(row["newMsgCount"]) ?? 0,
+                                       togetherRoomID: invite?.roomID,
+                                       togetherInviterID: invite?.inviterID)
+        }
+    }
+
+    func fetchPrivateHistory(userID: Int64, myID: Int64) async throws -> [PrivateMessage] {
+        let json = try await requestJSON(path: "/weapi/msg/private/history",
+                                         parameters: ["userId": "\(userID)", "limit": "50", "time": "0", "csrf_token": csrfToken])
+        let rows = (json["msgs"] as? [[String: Any]]) ?? []
+        return rows.compactMap { row in
+            let raw = row["msg"] as? String ?? ""
+            let from = row["fromUser"] as? [String: Any]
+            let fromID = Self.int64(from?["userId"]) ?? 0
+            let invite = Self.parseTogetherInvite(raw)
+            let time = (row["time"] as? Double) ?? 0
+            let formatter = DateFormatter(); formatter.dateFormat = "MM-dd HH:mm"
+            return PrivateMessage(id: Self.int64(row["id"]) ?? Int64(time),
+                                  fromMe: fromID == myID,
+                                  text: Self.messageText(raw),
+                                  timeText: time > 0 ? formatter.string(from: Date(timeIntervalSince1970: time / 1000)) : "",
+                                  togetherRoomID: invite?.roomID,
+                                  togetherInviterID: invite?.inviterID)
+        }.reversed()
+    }
+
+    func sendPrivateText(userID: Int64, text: String) async throws {
+        _ = try await requestJSON(path: "/weapi/msg/private/send",
+                                  parameters: ["type": "text", "userIds": "[\(userID)]", "msg": text,
+                                               "csrf_token": csrfToken])
+    }
+
+    private func loadSavedCookiesIntoSession() {
+        guard let cookie = keychain.readCookie() else { return }
+        for part in cookie.split(separator: ";") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 {
+                qrSessionCookies[kv[0].trimmingCharacters(in: .whitespaces)] =
+                    kv[1].trimmingCharacters(in: .whitespaces)
+            }
+        }
+    }
+
+    private static func togetherRoom(from json: [String: Any]) -> TogetherRoom? {
+        let data = (json["data"] as? [String: Any]) ?? json
+        let room = (data["room"] as? [String: Any]) ?? data
+        let roomID = (room["roomId"] as? String) ?? Self.int64(room["roomId"]).map(String.init)
+            ?? (data["roomId"] as? String) ?? Self.int64(data["roomId"]).map(String.init)
+        guard let roomID, roomID != "0" else { return nil }
+        let members = ((room["users"] as? [[String: Any]]) ?? (data["users"] as? [[String: Any]]) ?? [])
+            .compactMap { $0["nickname"] as? String }
+        let song = (room["currentSong"] as? [String: Any])?["name"] as? String ?? ""
+        return TogetherRoom(roomID: roomID,
+                            inviterID: Self.int64(room["inviterId"]) ?? Self.int64(data["inviterId"]),
+                            memberNames: members, currentSongTitle: song)
+    }
+
+    func togetherStatus() async throws -> TogetherRoom? {
+        loadSavedCookiesIntoSession()
+        let json = try await requestEAPIJSON(path: "/api/listen/together/status", parameters: [:])
+        return Self.togetherRoom(from: json)
+    }
+
+    func togetherCreate() async throws -> TogetherRoom? {
+        loadSavedCookiesIntoSession()
+        let json = try await requestEAPIJSON(path: "/api/listen/together/room/create",
+                                             parameters: ["refer": "inbox_invite"])
+        if let room = Self.togetherRoom(from: json) { return room }
+        return try await togetherStatus()
+    }
+
+    func togetherAccept(roomID: String, inviterID: Int64?) async throws -> TogetherRoom? {
+        loadSavedCookiesIntoSession()
+        var params: [String: Any] = ["roomId": roomID, "refer": "inbox_invite"]
+        if let inviterID { params["inviterId"] = inviterID }
+        let json = try await requestEAPIJSON(path: "/api/listen/together/play/invitation/accept", parameters: params)
+        if let room = Self.togetherRoom(from: json) { return room }
+        return try await togetherStatus()
+    }
+
+    func togetherEnd(roomID: String) async throws {
+        loadSavedCookiesIntoSession()
+        _ = try await requestEAPIJSON(path: "/api/listen/together/end", parameters: ["roomId": roomID])
+    }
+
+    func togetherHeartbeat(roomID: String) async {
+        loadSavedCookiesIntoSession()
+        _ = try? await requestEAPIJSON(path: "/api/listen/together/heartbeat", parameters: ["roomId": roomID])
+    }
+
     /// eapi request used by the current QR login flow. `allowedCodes`
     /// lists the business codes that count as success; pass nil to return
     /// every code to the caller (QR polling needs 800-803 and the

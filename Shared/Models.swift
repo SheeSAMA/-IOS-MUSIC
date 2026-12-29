@@ -1,6 +1,12 @@
 import Foundation
 import SwiftUI
 
+enum SongSource: String, Codable, Hashable {
+    case netease
+    case qq
+    var displayName: String { self == .qq ? "QQ音乐" : "网易云" }
+}
+
 struct Song: Identifiable, Codable, Hashable {
     let id: Int64
     let title: String
@@ -10,6 +16,32 @@ struct Song: Identifiable, Codable, Hashable {
     let duration: TimeInterval
     var liked: Bool
     var playable: Bool
+    var source: SongSource = .netease
+    var qqMid: String = ""
+    var qqMediaMid: String = ""
+
+    init(id: Int64, title: String, artist: String, album: String, coverURL: URL,
+         duration: TimeInterval, liked: Bool, playable: Bool,
+         source: SongSource = .netease, qqMid: String = "", qqMediaMid: String = "") {
+        self.id = id; self.title = title; self.artist = artist; self.album = album
+        self.coverURL = coverURL; self.duration = duration; self.liked = liked
+        self.playable = playable; self.source = source; self.qqMid = qqMid; self.qqMediaMid = qqMediaMid
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int64.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        artist = try c.decode(String.self, forKey: .artist)
+        album = try c.decodeIfPresent(String.self, forKey: .album) ?? ""
+        coverURL = try c.decode(URL.self, forKey: .coverURL)
+        duration = try c.decode(TimeInterval.self, forKey: .duration)
+        liked = try c.decodeIfPresent(Bool.self, forKey: .liked) ?? false
+        playable = try c.decodeIfPresent(Bool.self, forKey: .playable) ?? true
+        source = try c.decodeIfPresent(SongSource.self, forKey: .source) ?? .netease
+        qqMid = try c.decodeIfPresent(String.self, forKey: .qqMid) ?? ""
+        qqMediaMid = try c.decodeIfPresent(String.self, forKey: .qqMediaMid) ?? ""
+    }
 
     var durationText: String {
         let minutes = Int(duration) / 60
@@ -429,4 +461,43 @@ enum SampleData {
             LyricLine(words: [LyricWord(text: "把心事写在沙滩", start: 11.2, end: 14), LyricWord(text: "等潮水来念", start: 14, end: 16.5)], start: 11.2, end: 16.5)
         ]
     ]
+}
+
+
+struct MusicComment: Identifiable, Hashable {
+    let id: Int64
+    let nickname: String
+    let avatarURL: URL?
+    let content: String
+    var likedCount: Int
+    var liked: Bool
+    let timeText: String
+    let source: SongSource
+}
+
+struct PrivateConversation: Identifiable, Hashable {
+    let userID: Int64
+    let nickname: String
+    let avatarURL: URL?
+    let lastText: String
+    let unread: Int
+    let togetherRoomID: String?
+    let togetherInviterID: Int64?
+    var id: Int64 { userID }
+}
+
+struct PrivateMessage: Identifiable, Hashable {
+    let id: Int64
+    let fromMe: Bool
+    let text: String
+    let timeText: String
+    let togetherRoomID: String?
+    let togetherInviterID: Int64?
+}
+
+struct TogetherRoom: Hashable {
+    var roomID: String
+    var inviterID: Int64?
+    var memberNames: [String] = []
+    var currentSongTitle: String = ""
 }

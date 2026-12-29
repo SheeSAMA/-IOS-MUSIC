@@ -13,6 +13,7 @@ struct PlayerScreen: View {
     @State private var browsingLyrics = false
     @State private var returnTask: Task<Void, Never>?
     @State private var showingError = false
+    @State private var showingComments = false
     @State private var isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     var body: some View {
@@ -54,6 +55,12 @@ struct PlayerScreen: View {
                     if value.translation.height > 120 { close() }
                     else { withAnimation(.spring(response: 0.5, dampingFraction: 0.84)) { dragOffset = .zero } }
                 })
+        }
+        .sheet(isPresented: $showingComments) {
+            if let song = player.currentSong {
+                CommentsSheet(song: song)
+                    .environmentObject(theme)
+            }
         }
         .preferredColorScheme(.dark)
         .statusBarHidden(false)
@@ -111,6 +118,14 @@ struct PlayerScreen: View {
                                 Text(preset.title)
                             }
                         }
+                    }
+                }
+                Divider()
+                Button { showingComments = true } label: { Label("评论区", systemImage: "text.bubble") }
+                Menu("睡眠定时") {
+                    Button("关闭") { player.setSleepTimer(minutes: 0) }
+                    ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                        Button("\(minutes) 分钟后停止") { player.setSleepTimer(minutes: minutes) }
                     }
                 }
                 Divider()

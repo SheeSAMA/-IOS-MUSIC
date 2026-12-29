@@ -4,11 +4,10 @@ import Security
 final class KeychainStore {
     static let shared = KeychainStore()
     private let service = "com.lyricsisland.app"
-    private let account = "netease-cookie"
 
     private init() {}
 
-    func saveCookie(_ cookie: String) throws {
+    func saveCookie(_ cookie: String, account: String = "netease-cookie") throws {
         let data = Data(cookie.utf8)
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
@@ -20,7 +19,7 @@ final class KeychainStore {
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 
-    func readCookie() -> String? {
+    func readCookie(account: String = "netease-cookie") -> String? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
                                     kSecAttrAccount as String: account,
@@ -32,7 +31,7 @@ final class KeychainStore {
         return String(data: data, encoding: .utf8)
     }
 
-    func deleteCookie() {
+    func deleteCookie(account: String = "netease-cookie") {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
                                     kSecAttrAccount as String: account]
